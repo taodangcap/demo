@@ -50,7 +50,46 @@ public class AppSettings
     public LedScalingMode LedCustomScalingMode { get; set; } = LedScalingMode.Fit;
     public string EmergencySafeSceneImagePath { get; set; } = string.Empty;
 
-    // Karaoke (huy.sale)
+    // Karaoke (embedded self-hosted or huy.sale)
+    public bool UseEmbeddedKaraokeServer { get; set; } = true;
+    public int EmbeddedKaraokePort { get; set; } = 19191;
+    /// <summary>False (mặc định): chỉ máy chủ 127.0.0.1 điều khiển, khóa khách trên Wi-Fi.</summary>
+    public bool AllowLanRemoteAccess { get; set; } = false;
+    public bool AutoOpenKaraokeOnStartup { get; set; } = true;
+    /// <summary>Mức âm lượng khi bật nút 🎤 MC NÓI (5..50%, mặc định 18%).</summary>
+    public int McTalkoverVolumePercent { get; set; } = 18;
+    /// <summary>Thời gian hạ/nâng mượt khi bật MC NÓI (ms: 300 / 500 / 1000).</summary>
+    public int McTalkoverFadeMs { get; set; } = 500;
+    /// <summary>Đặt âm lượng về mức an toàn mỗi khi khởi động app.</summary>
+    public bool UseSafeStartupVolume { get; set; } = false;
+    /// <summary>Mức âm lượng khởi động an toàn (10..100%, mặc định 75%).</summary>
+    public int SafeStartupVolumePercent { get; set; } = 75;
+    /// <summary>Tiêu đề màn hình chờ TV khi chưa có bài hát.</summary>
+    public string TvIdleTitle { get; set; } = "Chưa có bài hát nào cả";
+    /// <summary>Dòng phụ màn hình chờ TV khi chưa có bài hát.</summary>
+    public string TvIdleSubtitle { get; set; } = "Đang chờ chọn bài hát để phát";
+    /// <summary>Đường dẫn logo riêng cho màn hình chờ TV (để trống = logo mặc định).</summary>
+    public string TvIdleLogoPath { get; set; } = string.Empty;
+    /// <summary>Tự bung Fullscreen ra màn phụ (M2/LED) ngay khi khởi động app.</summary>
+    public bool AutoFullscreenSecondaryOnStartup { get; set; } = false;
+    /// <summary>Chế độ hiển thị ảnh nền Backdrop: Uniform (Vừa khung) | UniformToFill (Tràn viền).</summary>
+    public string EventBackdropStretchMode { get; set; } = "Uniform";
+    /// <summary>Tốc độ chữ chạy Marquee: slow | normal | fast.</summary>
+    public string EventMarqueeSpeed { get; set; } = "normal";
+    /// <summary>Cỡ chữ chạy Marquee: small | medium | large.</summary>
+    public string EventMarqueeSize { get; set; } = "medium";
+    /// <summary>Giữ Windows không tự tắt màn hình / ngủ (Sleep) suốt lúc chạy show.</summary>
+    public bool KeepAwakeDuringShow { get; set; } = true;
+    /// <summary>Các mẫu chữ chạy nhanh lên màn LED sự kiện.</summary>
+    public List<string> EventMarqueePresets { get; set; } = CreateDefaultMarqueePresets();
+
+    public static List<string> CreateDefaultMarqueePresets() => new()
+    {
+        "🎉 Chào mừng quý khách tham dự chương trình!",
+        "🥂 Kính mời quý vị cùng nâng ly chúc mừng!",
+        "🎂 Chúc mừng sinh nhật thật nhiều niềm vui và hạnh phúc!",
+        "🚗 Thông báo: Vui lòng di chuyển xe trước cổng sự kiện."
+    };
     public string KaraokeSessionId { get; set; } = string.Empty;
     public string KaraokeDefaultSessionId { get; set; } = "MIXH88";
     public string KaraokeDefaultPassword { get; set; } = "1234";
@@ -96,6 +135,36 @@ public class AppSettings
         KaraokeBusVolume = ClampVolume(KaraokeBusVolume);
         CrossfadeSeconds = double.IsFinite(CrossfadeSeconds) ? Math.Clamp(CrossfadeSeconds, 0, 60) : 2;
         AudioBufferMs = Math.Clamp(AudioBufferMs, 5, 5000);
+        EmbeddedKaraokePort = Math.Clamp(EmbeddedKaraokePort, 1024, 65535);
+        McTalkoverVolumePercent = Math.Clamp(McTalkoverVolumePercent, 5, 50);
+        McTalkoverFadeMs = Math.Clamp(McTalkoverFadeMs, 150, 2000);
+        SafeStartupVolumePercent = Math.Clamp(SafeStartupVolumePercent, 10, 100);
+        TvIdleTitle = string.IsNullOrWhiteSpace(TvIdleTitle) ? "Chưa có bài hát nào cả" : TvIdleTitle.Trim();
+        TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
+        TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
+        EventBackdropStretchMode = string.Equals(EventBackdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
+            ? "UniformToFill"
+            : "Uniform";
+        EventMarqueeSpeed = EventMarqueeSpeed?.Trim().ToLowerInvariant() switch
+        {
+            "slow" => "slow",
+            "fast" => "fast",
+            _ => "normal"
+        };
+        EventMarqueeSize = EventMarqueeSize?.Trim().ToLowerInvariant() switch
+        {
+            "small" => "small",
+            "large" => "large",
+            _ => "medium"
+        };
+        EventMarqueePresets = (EventMarqueePresets ?? CreateDefaultMarqueePresets())
+            .Where(text => !string.IsNullOrWhiteSpace(text))
+            .Select(text => text.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .Take(20)
+            .ToList();
+        if (EventMarqueePresets.Count == 0)
+            EventMarqueePresets = CreateDefaultMarqueePresets();
         KaraokeAudioEndpointId = KaraokeAudioEndpointId?.Trim() ?? string.Empty;
         KaraokeAudioEndpointName = KaraokeAudioEndpointName?.Trim() ?? string.Empty;
         AutoSaveIntervalSeconds = Math.Clamp(AutoSaveIntervalSeconds, 5, 3600);

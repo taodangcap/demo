@@ -26,6 +26,11 @@ public interface IVideoPlayerService
     bool IsStandby { get; }
     bool IsFrozen { get; }
     bool IsSafeScene { get; }
+    bool IsEventBackdropActive { get; }
+    bool IsCountdownActive { get; }
+    bool IsMarqueeActive { get; }
+    string ActiveMarqueeText { get; }
+    bool ActiveMarqueeAtTop { get; }
 
     Screen? TargetScreen { get; }
 
@@ -56,6 +61,11 @@ public interface IVideoPlayerService
     void SetFreeze(bool enabled);
     bool ShowSafeScene(string? imagePath);
     void ClearSafeScene();
+    bool SetEventBackdrop(bool enabled, string? imagePath = null);
+    void StartCountdown(int totalSeconds, string? title = null);
+    void StopCountdown();
+    void SetMarquee(string? text, bool atTop = false);
+    void ApplyStagePreferences(string? backdropStretchMode, string? marqueeSpeed, string? marqueeSize);
     Task<bool> FadeProgramMaskAsync(bool toBlack, double durationSeconds);
     void ClearProgramTransitionMask();
     void CancelPendingProgramStart();
@@ -102,6 +112,14 @@ public sealed class VideoPlayerService : IVideoPlayerService
     private bool _isStandby;
     private bool _isFrozen;
     private bool _isSafeScene;
+    private bool _isEventBackdropActive;
+    private string? _eventBackdropImagePath;
+    private bool _isCountdownActive;
+    private string _activeMarqueeText = string.Empty;
+    private bool _activeMarqueeAtTop;
+    private string _backdropStretchMode = "Uniform";
+    private string _marqueeSpeed = "normal";
+    private string _marqueeSize = "medium";
     private readonly Dictionary<string, PreparedMediaSignature> _preparedMedia = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly record struct PreparedMediaSignature(long Length, long LastWriteTimeUtcTicks);
@@ -123,6 +141,11 @@ public sealed class VideoPlayerService : IVideoPlayerService
     public bool IsStandby => _isStandby;
     public bool IsFrozen => _isFrozen;
     public bool IsSafeScene => _isSafeScene;
+    public bool IsEventBackdropActive => _isEventBackdropActive;
+    public bool IsCountdownActive => _isCountdownActive;
+    public bool IsMarqueeActive => !string.IsNullOrWhiteSpace(_activeMarqueeText);
+    public string ActiveMarqueeText => _activeMarqueeText;
+    public bool ActiveMarqueeAtTop => _activeMarqueeAtTop;
     public Screen? TargetScreen => _targetScreen;
     public VideoWindow? OutputWindow => _videoWindow;
 
@@ -207,6 +230,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
                 PlaceOnScreen(_videoWindow, target, showInTaskbar: false, forceFullscreen: _forceFullscreen);
             });
         }
+        RaiseState();
     }
 
     public void SetWindowedOutput(bool windowed, Screen? screen = null)
@@ -248,54 +272,87 @@ public sealed class VideoPlayerService : IVideoPlayerService
         {
             if (_videoWindow == null || !_isOutputArmed)
             {
-                System.Windows.MessageBox.Show("Output chua duoc bat (Armed).", "Loi", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                System.Windows.MessageBox.Show("Output chưa được bật (Armed).", "Thông báo", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
                 return;
             }
 
             try
             {
-                int left, top, width, height;
-                if (!_isWindowedOutput && _targetScreen != null)
+                using var bmp = CaptureOutputBitmap(_videoWindow);
+                if (bmp is null)
                 {
-                    var bounds = _targetScreen.Bounds;
-                    left = bounds.Left;
-                    top = bounds.Top;
-                    width = bounds.Width;
-                    height = bounds.Height;
-                }
-                else
-                {
-                    var topLeft = _videoWindow.PointToScreen(new System.Windows.Point(0, 0));
-                    var bottomRight = _videoWindow.PointToScreen(
-                        new System.Windows.Point(_videoWindow.ActualWidth, _videoWindow.ActualHeight));
-                    left = (int)Math.Round(topLeft.X);
-                    top = (int)Math.Round(topLeft.Y);
-                    width = Math.Max(1, (int)Math.Round(bottomRight.X - topLeft.X));
-                    height = Math.Max(1, (int)Math.Round(bottomRight.Y - topLeft.Y));
+                    System.Windows.MessageBox.Show("Không chụp được khung hình Program hiện tại.", "Lỗi", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                    return;
                 }
 
-                using (var bmp = new System.Drawing.Bitmap(width, height))
-                {
-                    using (var g = System.Drawing.Graphics.FromImage(bmp))
-                    {
-                        g.CopyFromScreen(left, top, 0, 0, new System.Drawing.Size(width, height));
-                    }
+                string picturesPath = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (!System.IO.Directory.Exists(picturesPath))
+                    System.IO.Directory.CreateDirectory(picturesPath);
 
-                    string picturesPath = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-                    if (!System.IO.Directory.Exists(picturesPath))
-                        System.IO.Directory.CreateDirectory(picturesPath);
+                string filePath = System.IO.Path.Combine(picturesPath, $"Program_Screenshot_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+                bmp.Save(filePath, System.Drawing.Imaging.ImageFormat.Png);
 
-                    string filePath = System.IO.Path.Combine(picturesPath, $"Program_Screenshot_{DateTime.Now:yyyyMMdd_HHmmss}.png");
-                    bmp.Save(filePath, System.Drawing.Imaging.ImageFormat.Png);
-
-                    System.Windows.MessageBox.Show($"Da chup man hinh chuong trinh va luu vao:\n{filePath}", "Chup man hinh", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
-                }
+                System.Windows.MessageBox.Show($"Đã chụp màn hình chương trình và lưu vào:\n{filePath}", "Chụp màn hình", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
-                System.Windows.MessageBox.Show($"Loi chup man hinh: {ex.Message}", "Loi", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+                System.Windows.MessageBox.Show($"Lỗi chụp màn hình: {ex.Message}", "Lỗi", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
             }
         });
+    }
+
+    private System.Drawing.Bitmap? CaptureOutputBitmap(VideoWindow window)
+    {
+        // Offscreen preview-only windows sit at (-20000, -20000), so CopyFromScreen would return black.
+        if (_isPreviewOnlyOutput)
+        {
+            var hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd != IntPtr.Zero && GetClientRect(hwnd, out var rc))
+            {
+                int w = Math.Max(1, rc.Right - rc.Left);
+                int h = Math.Max(1, rc.Bottom - rc.Top);
+                var offscreenBmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                using (var g = System.Drawing.Graphics.FromImage(offscreenBmp))
+                {
+                    var hdc = g.GetHdc();
+                    try
+                    {
+                        if (PrintWindow(hwnd, hdc, PW_CLIENTONLY | PW_RENDERFULLCONTENT))
+                            return offscreenBmp;
+                    }
+                    finally
+                    {
+                        g.ReleaseHdc(hdc);
+                    }
+                }
+                offscreenBmp.Dispose();
+            }
+        }
+
+        int left, top, width, height;
+        if (!_isWindowedOutput && !_isPreviewOnlyOutput && _targetScreen != null)
+        {
+            var bounds = _targetScreen.Bounds;
+            left = bounds.Left;
+            top = bounds.Top;
+            width = bounds.Width;
+            height = bounds.Height;
+        }
+        else
+        {
+            var topLeft = window.PointToScreen(new System.Windows.Point(0, 0));
+            var bottomRight = window.PointToScreen(
+                new System.Windows.Point(window.ActualWidth, window.ActualHeight));
+            left = (int)Math.Round(topLeft.X);
+            top = (int)Math.Round(topLeft.Y);
+            width = Math.Max(1, (int)Math.Round(bottomRight.X - topLeft.X));
+            height = Math.Max(1, (int)Math.Round(bottomRight.Y - topLeft.Y));
+        }
+
+        var bmp = new System.Drawing.Bitmap(width, height);
+        using (var g = System.Drawing.Graphics.FromImage(bmp))
+            g.CopyFromScreen(left, top, 0, 0, new System.Drawing.Size(width, height));
+        return bmp;
     }
 
     public void ApplyLedProfile(LedOutputProfile profile)
@@ -320,6 +377,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             _isStandby = false;
             _safeSceneVersion++;
             _isSafeScene = false;
+            _isEventBackdropActive = false;
             _videoWindow?.ShowTestPattern(pattern);
             RaiseState();
         });
@@ -359,6 +417,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             _isFrozen = false;
             _safeSceneVersion++;
             _isSafeScene = false;
+            _isEventBackdropActive = false;
             _videoWindow?.ShowStandby();
             _isPlaying = false;
             _activeOwnerId = null;
@@ -395,6 +454,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             shown = _videoWindow?.ShowSafeScene(imagePath) == true;
             _safeSceneVersion++;
             _isSafeScene = shown;
+            _isEventBackdropActive = false;
             RaiseState();
         });
         return shown;
@@ -402,14 +462,84 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
     public void ClearSafeScene()
     {
-        if (!_isSafeScene) return;
+        if (!_isSafeScene && !_isEventBackdropActive) return;
         RunOnUi(() =>
         {
             _videoWindow?.ClearSafeScene();
             _safeSceneVersion++;
             _isSafeScene = false;
+            _isEventBackdropActive = false;
             RaiseState();
         });
+    }
+
+    public bool SetEventBackdrop(bool enabled, string? imagePath = null)
+    {
+        bool ok = false;
+        RunOnUi(() =>
+        {
+            if (enabled && !_isOutputArmed) ArmOutput();
+            _eventBackdropImagePath = imagePath;
+            ok = _videoWindow?.SetEventBackdrop(enabled, imagePath) ?? !enabled;
+            _isEventBackdropActive = enabled && ok;
+            _safeSceneVersion++;
+            RaiseState();
+        });
+        return ok;
+    }
+
+    public void StartCountdown(int totalSeconds, string? title = null)
+    {
+        RunOnUi(() =>
+        {
+            if (!_isOutputArmed) ArmOutput();
+            _videoWindow?.StartCountdown(totalSeconds, title);
+            _isCountdownActive = _videoWindow?.IsCountdownActive == true;
+            RaiseState();
+        });
+    }
+
+    public void StopCountdown()
+    {
+        RunOnUi(() =>
+        {
+            _videoWindow?.StopCountdown();
+            _isCountdownActive = false;
+            RaiseState();
+        });
+    }
+
+    public void SetMarquee(string? text, bool atTop = false)
+    {
+        RunOnUi(() =>
+        {
+            _activeMarqueeText = text?.Trim() ?? string.Empty;
+            _activeMarqueeAtTop = atTop;
+            if (!string.IsNullOrWhiteSpace(_activeMarqueeText) && !_isOutputArmed)
+                ArmOutput();
+            _videoWindow?.SetMarquee(_activeMarqueeText, _activeMarqueeAtTop);
+            RaiseState();
+        });
+    }
+
+    public void ApplyStagePreferences(string? backdropStretchMode, string? marqueeSpeed, string? marqueeSize)
+    {
+        _backdropStretchMode = string.Equals(backdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
+            ? "UniformToFill"
+            : "Uniform";
+        _marqueeSpeed = marqueeSpeed?.Trim().ToLowerInvariant() switch
+        {
+            "slow" => "slow",
+            "fast" => "fast",
+            _ => "normal"
+        };
+        _marqueeSize = marqueeSize?.Trim().ToLowerInvariant() switch
+        {
+            "small" => "small",
+            "large" => "large",
+            _ => "medium"
+        };
+        RunOnUi(() => _videoWindow?.ApplyStagePreferences(_backdropStretchMode, _marqueeSpeed, _marqueeSize));
     }
 
     public async Task<bool> FadeProgramMaskAsync(bool toBlack, double durationSeconds)
@@ -680,11 +810,28 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
         _videoWindow = new VideoWindow();
         _videoWindow.ApplyLedProfile(_activeLedProfile);
+        _videoWindow.ApplyStagePreferences(_backdropStretchMode, _marqueeSpeed, _marqueeSize);
         if (_activeTestPattern is LedTestPattern pattern)
             _videoWindow.ShowTestPattern(pattern);
+        if (_isEventBackdropActive)
+            _videoWindow.SetEventBackdrop(true, _eventBackdropImagePath);
+        if (!string.IsNullOrWhiteSpace(_activeMarqueeText))
+            _videoWindow.SetMarquee(_activeMarqueeText, _activeMarqueeAtTop);
         _videoWindow.SetBlackout(_isBlackout);
         _videoWindow.SetFreeze(_isFrozen);
-        _videoWindow.EscapeRequested += (_, _) => DisarmOutput();
+        _videoWindow.CountdownStateChanged += (_, _) =>
+        {
+            _isCountdownActive = _videoWindow?.IsCountdownActive == true;
+            RaiseState();
+        };
+        _videoWindow.EscapeRequested += (_, _) =>
+        {
+            // Keep active Karaoke session & audio alive when escaping fullscreen (even during Backdrop/Blackout/Countdown overlays).
+            if (_videoWindow?.IsKaraokeSessionActive == true)
+                SetPreviewOnlyOutput();
+            else
+                DisarmOutput();
+        };
         _videoWindow.Closed += (_, _) =>
         {
             _videoWindow = null;
@@ -734,6 +881,8 @@ public sealed class VideoPlayerService : IVideoPlayerService
         _isStandby = false;
         _isFrozen = false;
         _isSafeScene = false;
+        _isEventBackdropActive = false;
+        _isCountdownActive = false;
     }
 
     /// <summary>
@@ -818,7 +967,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             window.ResizeMode = ResizeMode.CanResize;
             window.ShowInTaskbar = false;
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
-            SetWindowPos(hwnd, IntPtr.Zero, left, top, width, height, SWP_NOACTIVATE);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, left, top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if (window is VideoWindow windowedVideoWindow)
                 windowedVideoWindow.RefreshProgramLayout();
         }
@@ -834,28 +983,51 @@ public sealed class VideoPlayerService : IVideoPlayerService
         window.ResizeMode = ResizeMode.NoResize;
         window.ShowInTaskbar = false;
         window.Topmost = false;
+        window.WindowState = WindowState.Normal;
+
+        // Use a standard screen size to prevent WebView2 / layout distortion (in physical pixels + DIPs)
+        var targetScreen = Screen.AllScreens.Length > 1 ? Screen.AllScreens[1] : GetPrimaryScreen();
+        var bounds = targetScreen.Bounds;
+        var widthPx = bounds.Width > 0 ? bounds.Width : 1920;
+        var heightPx = bounds.Height > 0 ? bounds.Height : 1080;
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+        window.Width = widthPx / dpi.DpiScaleX;
+        window.Height = heightPx / dpi.DpiScaleY;
         window.Left = -20000;
         window.Top = -20000;
 
-        // Use a standard screen size to prevent WebView2 / layout distortion (in WPF DIPs)
-        var targetScreen = Screen.AllScreens.Length > 1 ? Screen.AllScreens[1] : GetPrimaryScreen();
-        var bounds = targetScreen.Bounds;
-        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
-        window.Width = bounds.Width > 0 ? bounds.Width / dpi.DpiScaleX : 1920;
-        window.Height = bounds.Height > 0 ? bounds.Height / dpi.DpiScaleY : 1080;
+        // Always relocate via native SetWindowPos(HWND_NOTOPMOST) because PlaceOnScreen moves the HWND
+        // directly in Win32 (leaving WPF's cached Left/Top stale at -20000 so setting Left = -20000 would no-op).
+        var hwnd = new WindowInteropHelper(window).EnsureHandle();
+        if (hwnd != IntPtr.Zero)
+            SetWindowPos(hwnd, HWND_NOTOPMOST, -20000, -20000, widthPx, heightPx, SWP_NOACTIVATE);
 
-        window.WindowState = WindowState.Normal;
         if (window is VideoWindow offscreenVideoWindow)
             offscreenVideoWindow.RefreshProgramLayout();
     }
 
     private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint PW_CLIENTONLY = 0x00000001;
+    private const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(
         IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
     private static Screen GetPrimaryScreen()
         => Screen.PrimaryScreen ?? Screen.AllScreens.First();

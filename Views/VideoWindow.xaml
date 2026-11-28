@@ -164,6 +164,62 @@
                 <Image x:Name="SafeSceneImage" Stretch="Uniform"
                        RenderOptions.BitmapScalingMode="HighQuality"/>
             </Grid>
+
+            <!-- Event Stage Countdown Overlay -->
+            <Grid x:Name="CountdownOverlay" Panel.ZIndex="1500"
+                  Visibility="Collapsed" IsHitTestVisible="False">
+                <Grid.Background>
+                    <RadialGradientBrush Center="0.5,0.45" GradientOrigin="0.5,0.45" RadiusX="0.75" RadiusY="0.75">
+                        <GradientStop Color="#16213E" Offset="0"/>
+                        <GradientStop Color="#0A0E1A" Offset="0.65"/>
+                        <GradientStop Color="#05070E" Offset="1"/>
+                    </RadialGradientBrush>
+                </Grid.Background>
+                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" Margin="56">
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="640">
+                        <TextBlock x:Name="CountdownTitleText"
+                                   Text="SẮP BẮT ĐẦU CHƯƠNG TRÌNH"
+                                   Foreground="#FFD54F"
+                                   FontSize="30" FontWeight="Bold"
+                                   FontFamily="Segoe UI Variable, Segoe UI"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   MaxWidth="780"
+                                   Margin="0,0,0,18"/>
+                        <Viewbox Stretch="Uniform" StretchDirection="DownOnly" MaxWidth="820" Margin="0,0,0,28">
+                            <TextBlock x:Name="CountdownClockText"
+                                       Text="03:00"
+                                       Foreground="White"
+                                       FontSize="168" FontWeight="Bold"
+                                       FontFamily="Consolas, Segoe UI"
+                                       TextAlignment="Center"/>
+                        </Viewbox>
+                        <Border Width="600" Height="12" CornerRadius="6"
+                                Background="#26FFFFFF" HorizontalAlignment="Center"
+                                ClipToBounds="True">
+                            <Border x:Name="CountdownProgressFill"
+                                    Width="600" Height="12" CornerRadius="6"
+                                    HorizontalAlignment="Left"
+                                    Background="#FFB300"/>
+                        </Border>
+                    </StackPanel>
+                </Viewbox>
+            </Grid>
+
+            <!-- WPF Live Marquee Overlay (shown over Backdrop / Countdown / Idle / Local media; WebView2 uses DOM bar) -->
+            <Border x:Name="MarqueeOverlay" Panel.ZIndex="1800"
+                    Visibility="Collapsed" IsHitTestVisible="False"
+                    VerticalAlignment="Bottom" Height="56"
+                    Background="#E00A0E16" BorderBrush="#FFB300" BorderThickness="0,2,0,2"
+                    ClipToBounds="True">
+                <Canvas x:Name="MarqueeCanvas" ClipToBounds="True">
+                    <TextBlock x:Name="MarqueeTextBlock"
+                               Foreground="#FFF6D6"
+                               FontSize="28" FontWeight="Bold"
+                               FontFamily="Segoe UI Variable, Segoe UI, Arial"
+                               Canvas.Top="9"/>
+                </Canvas>
+            </Border>
         </Grid>
 
         <!-- Blackout is outside ProgramCanvas so it always covers the full output window. -->

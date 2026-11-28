@@ -214,8 +214,8 @@ public sealed class BassAudioEngine : IAudioEngine
 
     private void OnChannelEnd(int handle, int channel, int data, nint user)
     {
-        _logger.LogDebug("Channel {Handle} ended", handle);
-        ChannelEnded?.Invoke(this, handle);
+        _logger.LogDebug("Channel {Channel} ended (sync {Sync})", channel, handle);
+        ChannelEnded?.Invoke(this, channel);
     }
 
     public void Play(int handle)

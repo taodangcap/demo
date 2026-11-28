@@ -1,0 +1,126 @@
+<Window x:Class="ShowCuePlayer.Views.MarqueeDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Chữ chạy sự kiện — 7zyx Media"
+        Width="560" Height="450"
+        MinWidth="480" MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        Background="{StaticResource BgBaseBrush}"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize"
+        FontFamily="Segoe UI Variable, Segoe UI, Arial"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <Border BorderBrush="{StaticResource BorderDefaultBrush}" BorderThickness="1" CornerRadius="12"
+            Background="{StaticResource BgBaseBrush}">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="44"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="56"/>
+            </Grid.RowDefinitions>
+
+            <!-- Title bar -->
+            <Border Grid.Row="0" Background="{StaticResource BgDeepBrush}"
+                    CornerRadius="12,12,0,0" MouseDown="TitleBar_MouseDown">
+                <Grid Margin="16,0">
+                    <TextBlock Text="📢  CHỮ CHẠY SỰ KIỆN (LIVE MARQUEE)" FontSize="13" FontWeight="Bold"
+                               Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    <Button Content="✕" HorizontalAlignment="Right"
+                            Background="Transparent" BorderThickness="0"
+                            Foreground="{StaticResource TextSecondaryBrush}"
+                            Click="BtnCancel_Click" Cursor="Hand" FontSize="13"/>
+                </Grid>
+            </Border>
+
+            <!-- Body -->
+            <ScrollViewer Grid.Row="1" Margin="20,14" VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="Nội dung chạy ngang màn hình LED / TV (hiển thị đè cả khi đang hát hoặc mở Backdrop):"
+                               Foreground="{StaticResource TextSecondaryBrush}" FontSize="12"
+                               TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="MarqueeInputBox" Grid.Column="0" Height="36"
+                                 Style="{StaticResource SearchBoxStyle}"
+                                 FontSize="13" VerticalContentAlignment="Center"
+                                 Padding="10,0"/>
+                        <Button Grid.Column="1" Content="+ Lưu mẫu" Margin="8,0,0,0" Height="36"
+                                Style="{StaticResource FlatButtonStyle}" Padding="12,0" FontSize="11"
+                                Click="BtnSavePreset_Click"
+                                ToolTip="Lưu câu hiện tại vào danh sách mẫu nhanh bên dưới"/>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                        <TextBlock Text="Vị trí:" Foreground="{StaticResource TextSecondaryBrush}"
+                                   FontSize="12" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                        <RadioButton x:Name="PosBottomRadio" Content="Dưới màn hình (mặc định)"
+                                     GroupName="MarqueePos" IsChecked="True"
+                                     Foreground="{StaticResource TextPrimaryBrush}" FontSize="12"
+                                     VerticalAlignment="Center" Margin="0,0,16,0"/>
+                        <RadioButton x:Name="PosTopRadio" Content="Trên cùng màn hình"
+                                     GroupName="MarqueePos"
+                                     Foreground="{StaticResource TextPrimaryBrush}" FontSize="12"
+                                     VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,0,0,10"/>
+
+                    <TextBlock Text="MẪU NHANH (BẤM ĐỂ CHỌN)" FontSize="11" FontWeight="Bold"
+                               Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,8"/>
+
+                    <ItemsControl x:Name="PresetsItemsControl">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" Content="{Binding}" Tag="{Binding}"
+                                            Style="{StaticResource FlatButtonStyle}"
+                                            HorizontalContentAlignment="Left"
+                                            Padding="12,8" FontSize="12"
+                                            Click="BtnPreset_Click"
+                                            ToolTip="Bấm để điền vào ô nội dung"/>
+                                    <Button Grid.Column="1" Content="✕" Tag="{Binding}"
+                                            Style="{StaticResource FlatButtonStyle}"
+                                            Margin="6,0,0,0" Width="32" Padding="0" FontSize="11"
+                                            Click="BtnDeletePreset_Click"
+                                            ToolTip="Xóa mẫu này"/>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Footer -->
+            <Border Grid.Row="2" Background="{StaticResource BgDeepBrush}"
+                    BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+                    CornerRadius="0,0,12,12">
+                <Grid Margin="20,0">
+                    <Button x:Name="BtnStopMarquee" Content="⬛ Tắt chữ chạy"
+                            Style="{StaticResource FlatButtonStyle}"
+                            Foreground="#FF8A80"
+                            HorizontalAlignment="Left" VerticalAlignment="Center"
+                            Padding="12,8" Click="BtnStopMarquee_Click"/>
+
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button Content="Hủy" Style="{StaticResource FlatButtonStyle}"
+                                Click="BtnCancel_Click" Margin="0,0,8,0" Padding="14,8"/>
+                        <Button x:Name="BtnApply" Content="▶ Phát chữ chạy"
+                                Style="{StaticResource AccentButtonStyle}"
+                                IsDefault="True"
+                                Click="BtnApply_Click" Padding="16,8"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

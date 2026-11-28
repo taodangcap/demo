@@ -66,7 +66,10 @@ public partial class CueCardControl : UserControl
     {
         if (VM is null) return;
         if (GuardMutation("đổi tên cue")) return;
-        var dlg = new Dialogs.InputDialog("Rename Cue", "Enter new title:", VM.Title);
+        var dlg = new Dialogs.InputDialog("Rename Cue", "Enter new title:", VM.Title)
+        {
+            Owner = Window.GetWindow(this) ?? Application.Current?.MainWindow
+        };
         if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.Result))
         {
             VM.Title = dlg.Result;
@@ -78,7 +81,10 @@ public partial class CueCardControl : UserControl
     {
         if (VM is null) return;
         if (GuardMutation("gán hotkey cue")) return;
-        var dlg = new Dialogs.HotkeyDialog(VM.HotkeyText);
+        var dlg = new Dialogs.HotkeyDialog(VM.HotkeyText)
+        {
+            Owner = Window.GetWindow(this) ?? Application.Current?.MainWindow
+        };
         if (dlg.ShowDialog() == true)
         {
             VM.HotkeyText = dlg.Result;
@@ -113,7 +119,10 @@ public partial class CueCardControl : UserControl
     {
         if (VM is null) return;
         if (GuardMutation("đổi màu cue")) return;
-        var dlg = new Dialogs.ColorPickerDialog(VM.ColorHex);
+        var dlg = new Dialogs.ColorPickerDialog(VM.ColorHex)
+        {
+            Owner = Window.GetWindow(this) ?? Application.Current?.MainWindow
+        };
         if (dlg.ShowDialog() == true)
             VM.SetColor(dlg.SelectedHex);
     }
@@ -122,7 +131,10 @@ public partial class CueCardControl : UserControl
     {
         if (VM is null) return;
         if (GuardMutation("mở thuộc tính cue")) return;
-        var dlg = new Dialogs.CuePropertiesDialog(VM);
+        var dlg = new Dialogs.CuePropertiesDialog(VM)
+        {
+            Owner = Window.GetWindow(this) ?? Application.Current?.MainWindow
+        };
         dlg.ShowDialog();
     }
 

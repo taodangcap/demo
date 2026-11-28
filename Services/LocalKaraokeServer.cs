@@ -1,0 +1,829 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Logging;
+
+namespace ShowCuePlayer.Services;
+
+public interface ILocalKaraokeServer : IAsyncDisposable, IDisposable
+{
+    bool IsRunning { get; }
+    bool AllowLanAccess { get; }
+    int Port { get; }
+    string LocalBaseUrl { get; }
+    string? LanBaseUrl { get; }
+    IReadOnlyList<string> GetAllLanBaseUrls();
+    Task<bool> StartAsync(int preferredPort = 19191, bool allowLan = false, CancellationToken ct = default);
+    Task StopAsync();
+    void EnsureSessionRegistered(string token, string? password);
+    Task<bool> SendCommandAsync(string token, string command, object? data = null, string? password = null);
+    int GetRemoteClientCount(string? token);
+    event Action<string, int>? RemoteClientsChanged;
+}
+
+/// <summary>
+/// Embedded Kestrel HTTP + WebSocket server that self-hosts the KTV-APP web UI and backend APIs
+/// directly inside 7zyx Media on loopback/LAN, eliminating Render/Node cold starts and external API lag.
+/// </summary>
+public sealed class LocalKaraokeServer : ILocalKaraokeServer
+{
+    private readonly ILogger<LocalKaraokeServer> _logger;
+    private readonly KaraokeSessionHub _hub;
+    private readonly YouTubeProxyService _youtube;
+    private readonly ISettingsService? _settings;
+    private readonly string _webRootPath;
+    private readonly string _effectsPath;
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly SemaphoreSlim _effectsFileGate = new(1, 1);
+    private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private WebApplication? _app;
+    private int _port;
+    private bool _allowLanAccess;
+    private string? _lanBaseUrl;
+    private bool _disposed;
+    private int _disposedFlag;
+
+    public bool IsRunning => _app is not null && _port > 0;
+    public bool AllowLanAccess => _allowLanAccess;
+    public int Port => _port;
+    public string LocalBaseUrl => _port > 0 ? $"http://127.0.0.1:{_port}" : string.Empty;
+    public string? LanBaseUrl => _lanBaseUrl;
+
+    public IReadOnlyList<string> GetAllLanBaseUrls()
+        => _port > 0 ? DetectAllLanBaseUrls(_port) : Array.Empty<string>();
+
+    public LocalKaraokeServer(
+        ILogger<LocalKaraokeServer> logger,
+        KaraokeSessionHub hub,
+        YouTubeProxyService youtube,
+        ISettingsService? settings = null)
+        : this(
+            logger,
+            hub,
+            youtube,
+            Path.Combine(AppContext.BaseDirectory, "wwwroot"),
+            Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ShowCuePlayer",
+                "ktv-effects.json"),
+            settings)
+    {
+    }
+
+    internal LocalKaraokeServer(
+        ILogger<LocalKaraokeServer> logger,
+        KaraokeSessionHub hub,
+        YouTubeProxyService youtube,
+        string webRootPath,
+        string effectsPath,
+        ISettingsService? settings = null)
+    {
+        _logger = logger;
+        _hub = hub;
+        _youtube = youtube;
+        _settings = settings;
+        _webRootPath = webRootPath;
+        _effectsPath = effectsPath;
+    }
+
+    public void EnsureSessionRegistered(string token, string? password)
+        => _hub.EnsureSessionRegistered(token, password);
+
+    public int GetRemoteClientCount(string? token)
+        => _hub.GetRemoteClientCount(token);
+
+    public event Action<string, int>? RemoteClientsChanged
+    {
+        add => _hub.RemoteClientsChanged += value;
+        remove => _hub.RemoteClientsChanged -= value;
+    }
+
+    public async Task<bool> SendCommandAsync(string token, string command, object? data = null, string? password = null)
+    {
+        if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(command))
+            return false;
+        var dataNode = data is null ? null : JsonSerializer.SerializeToNode(data, WebJsonOptions);
+        var (status, _) = await _hub.PostCommandAsync(token, command, dataNode, password);
+        return status == StatusCodes.Status200OK;
+    }
+
+    public async Task<bool> StartAsync(int preferredPort = 19191, bool allowLan = false, CancellationToken ct = default)
+    {
+        await _lifecycleGate.WaitAsync(ct);
+        try
+        {
+            if (_disposed) return false;
+            if (IsRunning) return true;
+
+            var sanitizedPort = preferredPort <= 0 ? 0 : Math.Clamp(preferredPort, 1024, 65535);
+            if (await TryStartCoreAsync(sanitizedPort, allowLan, ct))
+                return true;
+            if (sanitizedPort == 0)
+                return false;
+
+            _logger.LogWarning("Preferred embedded karaoke port {Port} is unavailable; falling back to dynamic port.", sanitizedPort);
+            return await TryStartCoreAsync(0, allowLan, ct);
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    public async Task StopAsync()
+    {
+        await _lifecycleGate.WaitAsync();
+        try
+        {
+            await StopCoreAsync();
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    private async Task<bool> TryStartCoreAsync(int port, bool allowLan, CancellationToken ct)
+    {
+        WebApplication? candidate = null;
+        try
+        {
+            var effectiveWebRoot = Directory.Exists(_webRootPath)
+                ? _webRootPath
+                : Path.Combine(Path.GetTempPath(), "ShowCuePlayerEmptyWebRoot");
+            if (!Directory.Exists(effectiveWebRoot))
+                Directory.CreateDirectory(effectiveWebRoot);
+
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                Args = Array.Empty<string>(),
+                ContentRootPath = AppContext.BaseDirectory,
+                WebRootPath = effectiveWebRoot
+            });
+
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Limits.MaxRequestBodySize = 10 * 1024 * 1024;
+                if (allowLan)
+                    options.ListenAnyIP(port);
+                else
+                    options.Listen(IPAddress.Loopback, port);
+            });
+
+            builder.Services.AddCors(options =>
+            {
+                options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader());
+            });
+            builder.Services.AddResponseCompression(options =>
+            {
+                options.EnableForHttps = true;
+                options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+                {
+                    "application/javascript",
+                    "application/json",
+                    "text/css",
+                    "text/html",
+                    "image/svg+xml"
+                });
+            });
+
+            candidate = builder.Build();
+            ConfigurePipeline(candidate, effectiveWebRoot);
+
+            await candidate.StartAsync(ct);
+
+            var addresses = candidate.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()?.Addresses;
+            var boundPort = ExtractBoundPort(addresses, port);
+            if (boundPort <= 0)
+            {
+                await candidate.StopAsync(CancellationToken.None);
+                await candidate.DisposeAsync();
+                return false;
+            }
+
+            _app = candidate;
+            _port = boundPort;
+            _allowLanAccess = allowLan;
+            _lanBaseUrl = allowLan ? DetectLanBaseUrl(boundPort) : null;
+            if (allowLan)
+                _logger.LogInformation(
+                    "Embedded Karaoke API+Web server listening on {LocalUrl} (LAN: {LanUrl})",
+                    LocalBaseUrl,
+                    _lanBaseUrl ?? LocalBaseUrl);
+            else
+                _logger.LogInformation(
+                    "Embedded Karaoke API+Web server listening on {LocalUrl} (localhost-only, LAN remote disabled)",
+                    LocalBaseUrl);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or SocketException)
+        {
+            if (candidate is not null)
+            {
+                try { await candidate.DisposeAsync(); } catch { /* ignore */ }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to start embedded Karaoke server on port {Port}", port);
+            if (candidate is not null)
+            {
+                try { await candidate.DisposeAsync(); } catch { /* ignore */ }
+            }
+            return false;
+        }
+    }
+
+    private void ConfigurePipeline(WebApplication app, string webRoot)
+    {
+        app.UseCors();
+        app.UseResponseCompression();
+        app.UseWebSockets(new WebSocketOptions
+        {
+            KeepAliveInterval = TimeSpan.FromSeconds(30)
+        });
+
+        var contentTypes = new FileExtensionContentTypeProvider();
+        var fileProvider = new PhysicalFileProvider(webRoot);
+        app.Lifetime.ApplicationStopped.Register(() =>
+        {
+            try { fileProvider.Dispose(); } catch { /* ignore */ }
+        });
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            FileProvider = fileProvider,
+            ContentTypeProvider = contentTypes,
+            OnPrepareResponse = ctx =>
+            {
+                var reqPath = ctx.Context.Request.Path.Value ?? string.Empty;
+                if (reqPath.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase))
+                    ctx.Context.Response.Headers.CacheControl = "public,max-age=31536000,immutable";
+                else
+                    ctx.Context.Response.Headers.CacheControl = "no-cache,no-store,must-revalidate";
+            }
+        });
+
+        // ── WebSocket room relay (/ws) ───────────────────────────
+        app.Map("/ws", async context =>
+        {
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            using var ws = await context.WebSockets.AcceptWebSocketAsync();
+            await _hub.HandleWebSocketAsync(ws, app.Lifetime.ApplicationStopping);
+        });
+
+        // ── Health & Network info ────────────────────────────────
+        app.MapGet("/health", () => Results.Json(new
+        {
+            status = "ok",
+            service = "7zyx Media Embedded API",
+            websocket = true,
+            port = _port,
+            allowLan = _allowLanAccess,
+            lanUrl = _lanBaseUrl
+        }, WebJsonOptions));
+
+        app.MapGet("/api/network/info", () => Results.Json(new
+        {
+            isLocalServer = true,
+            allowLan = _allowLanAccess,
+            port = _port,
+            localUrl = LocalBaseUrl,
+            lanUrl = _allowLanAccess ? _lanBaseUrl : null,
+            lanUrls = _allowLanAccess ? DetectAllLanBaseUrls(_port) : Array.Empty<string>()
+        }, WebJsonOptions));
+
+        // ── Stage TV idle screen customization ───────────────────
+        app.MapGet("/api/stage/idle-config", () =>
+        {
+            var cur = _settings?.Current;
+            var title = string.IsNullOrWhiteSpace(cur?.TvIdleTitle) ? "Chưa có bài hát nào cả" : cur!.TvIdleTitle.Trim();
+            var subtitle = cur?.TvIdleSubtitle?.Trim() ?? "Đang chờ chọn bài hát để phát";
+            var rawLogoPath = cur?.TvIdleLogoPath?.Trim() ?? string.Empty;
+            string? fullLogoPath = null;
+            if (!string.IsNullOrWhiteSpace(rawLogoPath))
+            {
+                try
+                {
+                    var candidatePath = Path.GetFullPath(rawLogoPath);
+                    if (File.Exists(candidatePath))
+                        fullLogoPath = candidatePath;
+                }
+                catch { /* invalid path characters */ }
+            }
+            var hasLogo = fullLogoPath is not null;
+            var version = hasLogo
+                ? $"{File.GetLastWriteTimeUtc(fullLogoPath!).Ticks}-{(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(fullLogoPath!)}"
+                : "0";
+            return Results.Json(new
+            {
+                title,
+                subtitle,
+                hasCustomLogo = hasLogo,
+                logoUrl = hasLogo ? $"/api/stage/idle-logo?v={version}" : null
+            }, WebJsonOptions);
+        });
+
+        app.MapGet("/api/stage/idle-logo", (HttpContext ctx) =>
+        {
+            var rawLogoPath = _settings?.Current?.TvIdleLogoPath?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(rawLogoPath))
+                return Results.NotFound();
+            string fullLogoPath;
+            try { fullLogoPath = Path.GetFullPath(rawLogoPath); }
+            catch { return Results.NotFound(); }
+            if (!File.Exists(fullLogoPath))
+                return Results.NotFound();
+            var mime = Path.GetExtension(fullLogoPath).ToLowerInvariant() switch
+            {
+                ".png" => "image/png",
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".webp" => "image/webp",
+                ".gif" => "image/gif",
+                ".bmp" => "image/bmp",
+                ".svg" => "image/svg+xml",
+                _ => "application/octet-stream"
+            };
+            ctx.Response.Headers.CacheControl = "no-cache,no-store,must-revalidate";
+            return Results.File(fullLogoPath, mime);
+        });
+
+        // ── Remote Control Session / Command / State REST ────────
+        app.MapPost("/api/remote/session", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonObjectAsync(ctx);
+            var (status, payload) = _hub.RegisterSession(
+                GetString(body, "token"),
+                GetString(body, "roomCode"),
+                GetString(body, "password"),
+                GetString(body, "currentPassword"));
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapPost("/api/remote/verify", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonObjectAsync(ctx);
+            var (status, payload) = _hub.VerifyPassword(
+                GetString(body, "token"),
+                GetString(body, "password"));
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapGet("/api/remote/room/{code}", (string code) =>
+        {
+            var (status, payload) = _hub.LookupRoom(code);
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapPost("/api/remote/state", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonObjectAsync(ctx);
+            var (status, payload) = await _hub.UpdateStateAsync(
+                GetString(body, "token"),
+                body?["state"]?.DeepClone());
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapGet("/api/remote/session/{token}", (string token) =>
+        {
+            var (status, payload) = _hub.GetSessionStatus(token);
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapPost("/api/remote/command", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonObjectAsync(ctx);
+            var headerPwd = ctx.Request.Headers["x-session-password"].FirstOrDefault();
+            var (status, payload) = await _hub.PostCommandAsync(
+                GetString(body, "token"),
+                GetString(body, "command"),
+                body?["data"]?.DeepClone(),
+                GetString(body, "password") ?? headerPwd);
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        app.MapGet("/api/remote/commands/{token}", async (string token, CancellationToken ct) =>
+        {
+            var (status, payload) = await _hub.PollCommandsAsync(token, ct);
+            return Results.Json(payload, WebJsonOptions, statusCode: status);
+        });
+
+        // ── Shared Sound Effects ─────────────────────────────────
+        app.MapGet("/api/effects", async (CancellationToken ct) =>
+        {
+            await _effectsFileGate.WaitAsync(ct);
+            try
+            {
+                if (!File.Exists(_effectsPath))
+                    return Results.Json(new { }, WebJsonOptions);
+                var jsonText = await File.ReadAllTextAsync(_effectsPath, ct);
+                var node = JsonNode.Parse(jsonText);
+                return Results.Json(node ?? new JsonObject(), WebJsonOptions);
+            }
+            catch
+            {
+                return Results.Json(new { }, WebJsonOptions);
+            }
+            finally
+            {
+                _effectsFileGate.Release();
+            }
+        });
+
+        app.MapPost("/api/effects", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonNodeAsync(ctx);
+            if (body is null)
+                return Results.Json(new { error = "Effects data required" }, WebJsonOptions, statusCode: 400);
+
+            await _effectsFileGate.WaitAsync(ctx.RequestAborted);
+            try
+            {
+                var dir = Path.GetDirectoryName(_effectsPath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                await File.WriteAllTextAsync(_effectsPath, body.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ctx.RequestAborted);
+                return Results.Json(new { status = "ok" }, WebJsonOptions);
+            }
+            finally
+            {
+                _effectsFileGate.Release();
+            }
+        });
+
+        // ── YouTube & SoundCloud Fast Local Proxy ────────────────
+        app.MapGet("/api/youtube/search-suggestions", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var q = ctx.Request.Query["q"].FirstOrDefault() ?? string.Empty;
+            var results = await _youtube.GetSearchSuggestionsAsync(q, ct);
+            return Results.Json(results, WebJsonOptions);
+        });
+
+        app.MapGet("/api/youtube/search-full", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var keyword = ctx.Request.Query["keyword"].FirstOrDefault()
+                ?? ctx.Request.Query["q"].FirstOrDefault()
+                ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(keyword))
+                return Results.Json(new { error = "Keyword required" }, WebJsonOptions, statusCode: 400);
+
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 15;
+            try
+            {
+                var results = await _youtube.SearchVideosAsync(keyword, max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/search", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var q = ctx.Request.Query["q"].FirstOrDefault()
+                ?? ctx.Request.Query["keyword"].FirstOrDefault()
+                ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(q))
+                return Results.Json(new { error = "Query required" }, WebJsonOptions, statusCode: 400);
+
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 15;
+            try
+            {
+                var results = await _youtube.SearchVideosAsync(q, max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/details", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var ids = ctx.Request.Query["ids"].FirstOrDefault() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(ids))
+                return Results.Json(new { error = "Video IDs required" }, WebJsonOptions, statusCode: 400);
+
+            var results = await _youtube.GetVideoDetailsAsync(ids, ct);
+            return Results.Json(results, WebJsonOptions);
+        });
+
+        app.MapGet("/api/youtube/playlist", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var playlistId = ctx.Request.Query["playlistId"].FirstOrDefault() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(playlistId))
+                return Results.Json(new { error = "Playlist ID required" }, WebJsonOptions, statusCode: 400);
+
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 25;
+            try
+            {
+                var results = await _youtube.GetPlaylistAsync(playlistId, max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/channel", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var channelId = ctx.Request.Query["channelId"].FirstOrDefault()
+                ?? ctx.Request.Query["handle"].FirstOrDefault()
+                ?? ctx.Request.Query["id"].FirstOrDefault()
+                ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(channelId))
+                return Results.Json(new { error = "Channel ID required" }, WebJsonOptions, statusCode: 400);
+
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 25;
+            try
+            {
+                var results = await _youtube.GetChannelVideosAsync(channelId, max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/trending-suggestions", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 10;
+            try
+            {
+                var results = await _youtube.GetTrendingAsync(max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/related-videos", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var videoId = ctx.Request.Query["videoId"].FirstOrDefault() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(videoId))
+                return Results.Json(new { error = "videoId param required" }, WebJsonOptions, statusCode: 400);
+
+            var max = int.TryParse(ctx.Request.Query["maxResults"].FirstOrDefault(), out var m) ? m : 5;
+            try
+            {
+                var results = await _youtube.GetRelatedVideosAsync(videoId, max, ct);
+                return Results.Json(results, WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        app.MapGet("/api/youtube/stream/{id}", async (string id, CancellationToken ct) =>
+        {
+            var streamInfo = await _youtube.GetDirectStreamAsync(id, ct);
+            return streamInfo is null
+                ? Results.Json(new { error = "Could not find a working stream" }, WebJsonOptions, statusCode: 404)
+                : Results.Json(streamInfo, WebJsonOptions);
+        });
+
+        app.MapGet("/api/soundcloud/search", async (HttpContext ctx, CancellationToken ct) =>
+        {
+            var q = ctx.Request.Query["q"].FirstOrDefault()
+                ?? ctx.Request.Query["query"].FirstOrDefault()
+                ?? string.Empty;
+            var clientId = ctx.Request.Query["client_id"].FirstOrDefault() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(q) || string.IsNullOrWhiteSpace(clientId))
+                return Results.Json(new { error = "Missing q or client_id" }, WebJsonOptions, statusCode: 400);
+
+            var limit = int.TryParse(ctx.Request.Query["limit"].FirstOrDefault(), out var l) ? l : 10;
+            try
+            {
+                var raw = await _youtube.SearchSoundCloudAsync(q, limit, clientId, ct);
+                return Results.Json(raw ?? new JsonObject(), WebJsonOptions);
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { error = ex.Message }, WebJsonOptions, statusCode: 500);
+            }
+        });
+
+        // ── SPA fallback (never intercept /api/* or /ws) ──────────
+        app.MapFallback(async context =>
+        {
+            if (context.Request.Path.StartsWithSegments("/api") ||
+                context.Request.Path.StartsWithSegments("/ws"))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            var indexPath = Path.Combine(webRoot, "index.html");
+            if (!File.Exists(indexPath))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            context.Response.Headers.CacheControl = "no-cache,no-store,must-revalidate";
+            context.Response.ContentType = "text/html; charset=utf-8";
+            await context.Response.SendFileAsync(indexPath, context.RequestAborted);
+        });
+    }
+
+    private async Task StopCoreAsync()
+    {
+        var app = _app;
+        _app = null;
+        _port = 0;
+        _allowLanAccess = false;
+        _lanBaseUrl = null;
+        if (app is null) return;
+
+        _hub.AbortAllPeers();
+        try
+        {
+            using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await app.StopAsync(stopCts.Token);
+        }
+        catch { /* ignore shutdown errors */ }
+        try
+        {
+            await app.DisposeAsync();
+        }
+        catch { /* ignore shutdown errors */ }
+    }
+
+    private static async Task<JsonObject?> ReadJsonObjectAsync(HttpContext ctx)
+        => await ReadJsonNodeAsync(ctx) as JsonObject;
+
+    private static async Task<JsonNode?> ReadJsonNodeAsync(HttpContext ctx)
+    {
+        try
+        {
+            return await JsonNode.ParseAsync(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? GetString(JsonObject? obj, string propertyName)
+    {
+        if (obj is null || !obj.TryGetPropertyValue(propertyName, out var node) || node is null)
+            return null;
+        try
+        {
+            return node.GetValue<string?>();
+        }
+        catch
+        {
+            return node.ToString();
+        }
+    }
+
+    private static int ExtractBoundPort(ICollection<string>? addresses, int fallbackPort)
+    {
+        if (addresses is not null)
+        {
+            foreach (var addr in addresses)
+            {
+                if (Uri.TryCreate(addr.Replace("://+", "://127.0.0.1").Replace("://*", "://127.0.0.1"), UriKind.Absolute, out var uri) && uri.Port > 0)
+                    return uri.Port;
+            }
+        }
+        return fallbackPort;
+    }
+
+    private static string? DetectLanBaseUrl(int port)
+        => DetectAllLanBaseUrls(port).FirstOrDefault();
+
+    private static IReadOnlyList<string> DetectAllLanBaseUrls(int port)
+    {
+        try
+        {
+            var candidates = new List<(string Name, string Description, NetworkInterfaceType Type, IPAddress Address)>();
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    if (IPAddress.IsLoopback(ua.Address)) continue;
+                    var bytes = ua.Address.GetAddressBytes();
+                    if (bytes[0] == 169 && bytes[1] == 254) continue;
+                    candidates.Add((ni.Name, ni.Description, ni.NetworkInterfaceType, ua.Address));
+                }
+            }
+
+            return RankLanIps(candidates)
+                .Select(ip => $"http://{ip}:{port}")
+                .ToArray();
+        }
+        catch { /* fallback to empty */ }
+        return Array.Empty<string>();
+    }
+
+    private static readonly string[] VpnAdapterKeywords =
+    {
+        "Virtual", "Hyper-V", "VMware", "vEthernet",
+        "Tailscale", "WireGuard", "ZeroTier", "Wintun", "OpenVPN"
+    };
+
+    internal static string? SelectPreferredLanIp(
+        IEnumerable<(string Name, string Description, NetworkInterfaceType Type, IPAddress Address)> candidates)
+        => RankLanIps(candidates, excludeVpnAdapters: true).FirstOrDefault();
+
+    internal static IReadOnlyList<string> RankLanIps(
+        IEnumerable<(string Name, string Description, NetworkInterfaceType Type, IPAddress Address)> candidates,
+        bool excludeVpnAdapters = false)
+    {
+        var scored = new List<(string Ip, int Score)>();
+
+        foreach (var (name, desc, niType, addr) in candidates)
+        {
+            var combined = $"{name} {desc}";
+            bool isVpnOrVirtual = VpnAdapterKeywords.Any(k => combined.Contains(k, StringComparison.OrdinalIgnoreCase));
+            if (excludeVpnAdapters && isVpnOrVirtual)
+                continue;
+
+            var b = addr.GetAddressBytes();
+            if (b.Length != 4) continue;
+
+            int score = 0;
+            if (b[0] == 192 && b[1] == 168) score += 300;
+            else if (b[0] == 10) score += 250;
+            else if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) score += 200;
+            else if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) score -= 200; // CGNAT / overlay VPN range
+            else score += 50;
+
+            if (niType == NetworkInterfaceType.Wireless80211 || niType == NetworkInterfaceType.Ethernet)
+                score += 20;
+
+            if (isVpnOrVirtual)
+                score -= 400;
+
+            scored.Add((addr.ToString(), score));
+        }
+
+        return scored
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Ip)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
+            return;
+
+        try
+        {
+            await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _disposed = true;
+                await StopCoreAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _lifecycleGate.Release();
+            }
+        }
+        catch (ObjectDisposedException) { /* already disposed */ }
+        finally
+        {
+            try { _lifecycleGate.Dispose(); } catch { /* ignore */ }
+            try { _effectsFileGate.Dispose(); } catch { /* ignore */ }
+        }
+    }
+
+    public void Dispose()
+    {
+        Task.Run(() => DisposeAsync().AsTask()).GetAwaiter().GetResult();
+    }
+}

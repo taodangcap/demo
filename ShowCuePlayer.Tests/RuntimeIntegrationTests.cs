@@ -100,6 +100,16 @@ public sealed class RuntimeIntegrationTests
         var endpoints = WindowsAudioOutputService.GetActiveOutputs();
         Assert.IsNotNull(endpoints);
         Assert.IsTrue(System.Windows.Forms.Screen.AllScreens.Length >= 1);
+
+        using var monitor = new WindowsSystemVolumeMonitor();
+        if (endpoints.Count > 0)
+        {
+            Assert.IsTrue(WindowsAudioOutputService.TryGetEndpointVolume(endpoints[0].Id, out var vol, out _));
+            Assert.IsTrue(vol is >= 0.0 and <= 1.0);
+            Assert.IsTrue(monitor.TryAttach(endpoints[0].Id, raiseInitialEvent: false));
+            Assert.IsTrue(monitor.IsAttached);
+            Assert.IsTrue(monitor.CurrentVolume is >= 0.0 and <= 1.0);
+        }
     }
 
     [TestMethod]
@@ -180,4 +190,792 @@ public sealed class RuntimeIntegrationTests
                 File.Delete(wavPath);
         }
     }
+
+    [TestMethod]
+    public void AppSettings_Defaults_EnableAutoOpenAndEmbeddedServer()
+    {
+        var settings = new ShowCuePlayer.Models.AppSettings();
+        Assert.IsTrue(settings.AutoOpenKaraokeOnStartup);
+        Assert.IsTrue(settings.UseEmbeddedKaraokeServer);
+        Assert.AreEqual(19191, settings.EmbeddedKaraokePort);
+
+        settings.EmbeddedKaraokePort = 80;
+        settings.Validate();
+        Assert.AreEqual(1024, settings.EmbeddedKaraokePort);
+
+        settings.EmbeddedKaraokePort = 20250;
+        settings.Validate();
+        Assert.AreEqual(20250, settings.EmbeddedKaraokePort);
+    }
+
+    [TestMethod]
+    public void YouTubeProxyService_NormalizeDurationToIso8601_FormatsExpectedValues()
+    {
+        Assert.AreEqual("PT4M15S", YouTubeProxyService.NormalizeDurationToIso8601("04:15"));
+        Assert.AreEqual("PT1H2M3S", YouTubeProxyService.NormalizeDurationToIso8601("1:02:03"));
+        Assert.AreEqual("PT1M30S", YouTubeProxyService.NormalizeDurationToIso8601("90"));
+        Assert.AreEqual("PT3M40S", YouTubeProxyService.NormalizeDurationToIso8601("PT3M40S"));
+        Assert.AreEqual("PT0S", YouTubeProxyService.NormalizeDurationToIso8601("0"));
+        Assert.AreEqual(string.Empty, YouTubeProxyService.NormalizeDurationToIso8601(string.Empty));
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_ServesStaticAndRelaysRestAndWebSocket()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-srv-{Guid.NewGuid():N}");
+        var webRoot = Path.Combine(tempRoot, "wwwroot");
+        Directory.CreateDirectory(webRoot);
+        var indexHtml = "<!doctype html><html><body>KTV-LOCAL-OK</body></html>";
+        await File.WriteAllTextAsync(Path.Combine(webRoot, "index.html"), indexHtml);
+        var effectsPath = Path.Combine(tempRoot, "ktv-effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        await using var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance,
+            hub,
+            youtube,
+            webRoot,
+            effectsPath);
+
+        try
+        {
+            var started = await server.StartAsync(0);
+            Assert.IsTrue(started, "Embedded Kestrel server failed to start on ephemeral port.");
+            Assert.IsTrue(server.IsRunning);
+            Assert.IsTrue(server.Port > 0);
+
+            using var http = new System.Net.Http.HttpClient
+            {
+                BaseAddress = new Uri(server.LocalBaseUrl),
+                Timeout = TimeSpan.FromSeconds(10)
+            };
+
+            // 1. Health endpoint
+            var healthResp = await http.GetAsync("/health");
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, healthResp.StatusCode);
+            using (var healthJson = System.Text.Json.JsonDocument.Parse(await healthResp.Content.ReadAsStringAsync()))
+            {
+                Assert.AreEqual("ok", healthJson.RootElement.GetProperty("status").GetString());
+                Assert.IsTrue(healthJson.RootElement.GetProperty("websocket").GetBoolean());
+            }
+
+            // 2. SPA fallback (/remote -> index.html)
+            var spaHtml = await http.GetStringAsync("/remote");
+            StringAssert.Contains(spaHtml, "KTV-LOCAL-OK");
+
+            // 3. Pre-registered session & password verification
+            server.EnsureSessionRegistered("TEST01", "secret");
+            var sessionResp = await http.GetAsync("/api/remote/session/TEST01");
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, sessionResp.StatusCode);
+            using (var sessionJson = System.Text.Json.JsonDocument.Parse(await sessionResp.Content.ReadAsStringAsync()))
+            {
+                Assert.AreEqual("ok", sessionJson.RootElement.GetProperty("status").GetString());
+                Assert.IsTrue(sessionJson.RootElement.GetProperty("connected").GetBoolean());
+                Assert.IsTrue(sessionJson.RootElement.GetProperty("requiresPassword").GetBoolean());
+            }
+
+            var wrongPwdContent = new System.Net.Http.StringContent(
+                "{\"token\":\"TEST01\",\"password\":\"bad\"}",
+                System.Text.Encoding.UTF8,
+                "application/json");
+            var wrongResp = await http.PostAsync("/api/remote/verify", wrongPwdContent);
+            Assert.AreEqual(System.Net.HttpStatusCode.Unauthorized, wrongResp.StatusCode);
+
+            var okPwdContent = new System.Net.Http.StringContent(
+                "{\"token\":\"TEST01\",\"password\":\"secret\"}",
+                System.Text.Encoding.UTF8,
+                "application/json");
+            var okResp = await http.PostAsync("/api/remote/verify", okPwdContent);
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, okResp.StatusCode);
+
+            // 4. Shared effects persistence
+            var fxPost = await http.PostAsync(
+                "/api/effects",
+                new System.Net.Http.StringContent("{\"clap\":true}", System.Text.Encoding.UTF8, "application/json"));
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, fxPost.StatusCode);
+            var fxGet = await http.GetStringAsync("/api/effects");
+            StringAssert.Contains(fxGet, "\"clap\":true");
+
+            // 5. WebSocket room relay (player + remote)
+            var wsUri = new Uri($"ws://127.0.0.1:{server.Port}/ws");
+            using var playerWs = new System.Net.WebSockets.ClientWebSocket();
+            using var remoteWs = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            await playerWs.ConnectAsync(wsUri, cts.Token);
+            await remoteWs.ConnectAsync(wsUri, cts.Token);
+
+            await SendWsJsonAsync(playerWs, "{\"type\":\"join\",\"token\":\"TEST01\",\"role\":\"player\",\"password\":\"secret\"}", cts.Token);
+            using (var pJoin = await ReceiveWsJsonUntilTypeAsync(playerWs, "joined", cts.Token))
+            {
+                Assert.AreEqual("TEST01", pJoin.RootElement.GetProperty("token").GetString());
+            }
+
+            await SendWsJsonAsync(remoteWs, "{\"type\":\"join\",\"token\":\"TEST01\",\"role\":\"remote\"}", cts.Token);
+            using (var rJoin = await ReceiveWsJsonUntilTypeAsync(remoteWs, "joined", cts.Token))
+            {
+                Assert.AreEqual("TEST01", rJoin.RootElement.GetProperty("token").GetString());
+            }
+
+            // Unauthenticated remote command must be rejected with type=error
+            await SendWsJsonAsync(remoteWs, "{\"type\":\"command\",\"command\":\"play\"}", cts.Token);
+            using (var unauth = await ReceiveWsJsonUntilTypeAsync(remoteWs, "error", cts.Token))
+            {
+                Assert.AreEqual("unauthorized", unauth.RootElement.GetProperty("error").GetString());
+            }
+
+            // Authenticate remote, then send command -> delivered to player & acked to remote
+            await SendWsJsonAsync(remoteWs, "{\"type\":\"auth\",\"password\":\"secret\"}", cts.Token);
+            using (var authOk = await ReceiveWsJsonUntilTypeAsync(remoteWs, "auth_success", cts.Token))
+            {
+                Assert.AreEqual("TEST01", authOk.RootElement.GetProperty("token").GetString());
+            }
+
+            await SendWsJsonAsync(remoteWs, "{\"type\":\"command\",\"command\":\"play\",\"data\":{\"index\":2}}", cts.Token);
+            using (var pCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("play", pCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual(2, pCmd.RootElement.GetProperty("data").GetProperty("index").GetInt32());
+            }
+            using (var rAck = await ReceiveWsJsonUntilTypeAsync(remoteWs, "ack", cts.Token))
+            {
+                Assert.IsTrue(rAck.RootElement.GetProperty("id").GetDouble() > 0);
+            }
+
+            // Player state_sync -> delivered to remote
+            await SendWsJsonAsync(playerWs, "{\"type\":\"state_sync\",\"state\":{\"isPlaying\":true}}", cts.Token);
+            using (var rSync = await ReceiveWsJsonUntilTypeAsync(remoteWs, "state_sync", cts.Token))
+            {
+                Assert.IsTrue(rSync.RootElement.GetProperty("state").GetProperty("isPlaying").GetBoolean());
+            }
+
+            await server.StopAsync();
+            Assert.IsFalse(server.IsRunning);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempRoot))
+                    Directory.Delete(tempRoot, recursive: true);
+            }
+            catch { /* ignore temp cleanup failure */ }
+        }
+    }
+
+    private static Task SendWsJsonAsync(
+        System.Net.WebSockets.ClientWebSocket ws,
+        string json,
+        System.Threading.CancellationToken ct)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
+        return ws.SendAsync(bytes, System.Net.WebSockets.WebSocketMessageType.Text, true, ct);
+    }
+
+    private static async Task<System.Text.Json.JsonDocument> ReceiveWsJsonUntilTypeAsync(
+        System.Net.WebSockets.ClientWebSocket ws,
+        string expectedType,
+        System.Threading.CancellationToken ct)
+    {
+        var buffer = new byte[8192];
+        while (true)
+        {
+            using var ms = new MemoryStream();
+            System.Net.WebSockets.WebSocketReceiveResult result;
+            do
+            {
+                result = await ws.ReceiveAsync(buffer, ct);
+                if (result.MessageType == System.Net.WebSockets.WebSocketMessageType.Close)
+                    Assert.Fail($"WebSocket closed unexpectedly while waiting for '{expectedType}'.");
+                ms.Write(buffer, 0, result.Count);
+            } while (!result.EndOfMessage);
+
+            var text = System.Text.Encoding.UTF8.GetString(ms.ToArray());
+            var doc = System.Text.Json.JsonDocument.Parse(text);
+            if (doc.RootElement.TryGetProperty("type", out var tProp) &&
+                string.Equals(tProp.GetString(), expectedType, StringComparison.Ordinal))
+            {
+                return doc;
+            }
+            doc.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void LocalKaraokeServer_SelectPreferredLanIp_PrefersRfc1918OverVpn()
+    {
+        var candidates = new[]
+        {
+            ("Tailscale", "Tailscale Tunnel", System.Net.NetworkInformation.NetworkInterfaceType.Unknown, System.Net.IPAddress.Parse("100.85.109.111")),
+            ("vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet, System.Net.IPAddress.Parse("172.25.16.1")),
+            ("Ethernet", "Realtek PCIe GbE Family Controller", System.Net.NetworkInformation.NetworkInterfaceType.Ethernet, System.Net.IPAddress.Parse("192.168.6.3")),
+        };
+
+        var chosen = LocalKaraokeServer.SelectPreferredLanIp(candidates);
+        Assert.AreEqual("192.168.6.3", chosen);
+    }
+
+    [TestMethod]
+    public void QrCodeGenerator_EncodesValidMatrixAndBitmap_ForShortAndLongUrls()
+    {
+        var samples = new[]
+        {
+            "HELLO WORLD",
+            "http://192.168.6.3:19191/remote?session=MIXH88&pwd=1234",
+            "http://192.168.100.254:19191/remote?session=LONGROOM123456&pwd=99998888&extra=abcdefghijklmnopqrstuvwxyz0123456789"
+        };
+
+        foreach (var text in samples)
+        {
+            var matrix = QrCodeGenerator.Encode(text);
+            int n = matrix.GetLength(0);
+            Assert.AreEqual(n, matrix.GetLength(1), "QR matrix must be square.");
+            Assert.IsTrue(n >= 21 && (n - 21) % 4 == 0, $"Invalid QR dimension: {n}");
+
+            // Verify dark module at (N - 8, 8)
+            Assert.IsTrue(matrix[n - 8, 8], "Dark module must be set.");
+
+            // Verify top-left finder center 3x3 & white separator
+            for (int dr = -1; dr <= 1; dr++)
+                for (int dc = -1; dc <= 1; dc++)
+                    Assert.IsTrue(matrix[3 + dr, 3 + dc]);
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.IsFalse(matrix[7, i], "Top-left horizontal separator must be light.");
+                Assert.IsFalse(matrix[i, 7], "Top-left vertical separator must be light.");
+            }
+
+            // Verify timing pattern alternation on row 6
+            for (int c = 8; c < n - 8; c++)
+                Assert.AreEqual((c & 1) == 0, matrix[6, c]);
+
+            var bmp = QrCodeGenerator.RenderBitmap(text, pixelsPerModule: 4, quietZoneModules: 4);
+            Assert.IsTrue(bmp.IsFrozen);
+            Assert.AreEqual((n + 8) * 4, bmp.PixelWidth);
+            Assert.AreEqual((n + 8) * 4, bmp.PixelHeight);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_SendCommandAsync_DeliversNextAndReplayToPlayer()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-cmd-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        await using var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0));
+            server.EnsureSessionRegistered("ROOM99", "4321");
+
+            using var playerWs = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await playerWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(playerWs, "{\"type\":\"join\",\"token\":\"ROOM99\",\"role\":\"player\",\"password\":\"4321\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(playerWs, "joined", cts.Token)) { }
+
+            Assert.IsTrue(await server.SendCommandAsync("ROOM99", "replay", null, "4321"));
+            using (var replayMsg = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("replay", replayMsg.RootElement.GetProperty("command").GetString());
+            }
+
+            Assert.IsTrue(await server.SendCommandAsync("ROOM99", "next", null, "4321"));
+            using (var nextMsg = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("next", nextMsg.RootElement.GetProperty("command").GetString());
+            }
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public void KaraokeSoundEffect_RaisesPropertyChanged_ForPlaybackAndHotkeyDisplay()
+    {
+        var changed = new List<string>();
+        var effect = new ShowCuePlayer.Models.KaraokeSoundEffect { Name = "Vỗ tay" };
+        effect.PropertyChanged += (_, e) => { if (e.PropertyName is not null) changed.Add(e.PropertyName); };
+
+        effect.IsPlaying = true;
+        effect.IsPaused = true;
+        effect.HotkeyText = "Ctrl+F5";
+
+        CollectionAssert.Contains(changed, nameof(ShowCuePlayer.Models.KaraokeSoundEffect.IsPlaying));
+        CollectionAssert.Contains(changed, nameof(ShowCuePlayer.Models.KaraokeSoundEffect.IsPaused));
+        CollectionAssert.Contains(changed, nameof(ShowCuePlayer.Models.KaraokeSoundEffect.HotkeyText));
+        CollectionAssert.Contains(changed, nameof(ShowCuePlayer.Models.KaraokeSoundEffect.HotkeyDisplay));
+        Assert.AreEqual("⌨ Ctrl+F5", effect.HotkeyDisplay);
+
+        effect.HotkeyText = string.Empty;
+        Assert.AreEqual(string.Empty, effect.HotkeyDisplay);
+    }
+
+    [TestMethod]
+    public void YouTubeProxyService_ExtractDigits_ParsesLocalizedViewMultipliers()
+    {
+        Assert.AreEqual("1200000", YouTubeProxyService.ExtractDigits("1,2 Tr lượt xem"));
+        Assert.AreEqual("450000", YouTubeProxyService.ExtractDigits("450 N lượt xem"));
+        Assert.AreEqual("3500000", YouTubeProxyService.ExtractDigits("3.5M views"));
+        Assert.AreEqual("12345", YouTubeProxyService.ExtractDigits("12.345 lượt xem"));
+    }
+
+    [TestMethod]
+    public async Task BassAudioEngine_ChannelEnded_EmitsStreamHandleNotSyncHandle()
+    {
+        var wavPath = CreateSilentWavFile(seconds: 0.12);
+        using var engine = new BassAudioEngine(NullLogger<BassAudioEngine>.Instance);
+        try
+        {
+            Assert.IsTrue(engine.Initialize(deviceIndex: 0), "BASS NoSound init failed.");
+            var endedTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            engine.ChannelEnded += (_, ch) => endedTcs.TrySetResult(ch);
+
+            var streamHandle = await engine.LoadAsync(wavPath);
+            Assert.IsTrue(streamHandle != 0 && streamHandle != -1, $"Invalid stream handle: {streamHandle}");
+            engine.Play(streamHandle);
+
+            var winner = await Task.WhenAny(endedTcs.Task, Task.Delay(TimeSpan.FromSeconds(3)));
+            if (ReferenceEquals(winner, endedTcs.Task))
+            {
+                Assert.AreEqual(streamHandle, await endedTcs.Task, "ChannelEnded must report stream handle (HSTREAM), not sync handle (HSYNC).");
+            }
+            engine.Stop(streamHandle);
+        }
+        finally
+        {
+            if (File.Exists(wavPath)) File.Delete(wavPath);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_TracksConnectedRemoteClientsCount()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-cnt-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        await using var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0));
+            server.EnsureSessionRegistered("GUEST1", "1234");
+            Assert.AreEqual(0, server.GetRemoteClientCount("GUEST1"));
+
+            var events = new System.Collections.Concurrent.ConcurrentQueue<int>();
+            server.RemoteClientsChanged += (tok, count) =>
+            {
+                if (tok == "GUEST1") events.Enqueue(count);
+            };
+
+            using var ws = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(ws, "{\"type\":\"join\",\"token\":\"GUEST1\",\"role\":\"remote\",\"password\":\"1234\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(ws, "joined", cts.Token)) { }
+
+            Assert.AreEqual(1, server.GetRemoteClientCount("GUEST1"));
+            await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
+
+            // Wait briefly for server loop to process disconnect
+            for (int i = 0; i < 20 && server.GetRemoteClientCount("GUEST1") != 0; i++)
+                await Task.Delay(50);
+            Assert.AreEqual(0, server.GetRemoteClientCount("GUEST1"));
+            Assert.IsTrue(Array.IndexOf(events.ToArray(), 1) >= 0);
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public void WpfDialogs_KaraokeShareWindowAndHotkeyDialog_InstantiateWithoutMissingResources()
+    {
+        Exception? staException = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                if (System.Windows.Application.Current is null)
+                {
+                    _ = new System.Windows.Application
+                    {
+                        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+                    };
+                    var colors = new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/ShowCuePlayer;component/Assets/Themes/Colors.xaml", UriKind.Absolute)
+                    };
+                    System.Windows.Application.Current!.Resources.MergedDictionaries.Add(colors);
+                    var styles = new System.Windows.ResourceDictionary
+                    {
+                        Source = new Uri("pack://application:,,,/ShowCuePlayer;component/Assets/Themes/Styles.xaml", UriKind.Absolute)
+                    };
+                    System.Windows.Application.Current!.Resources.MergedDictionaries.Add(styles);
+                }
+
+                var shareWin = new ShowCuePlayer.Views.KaraokeShareWindow(
+                    "http://192.168.6.3:19191/remote?session=MIXH88&pwd=1234",
+                    "MIXH88", "1234", isLocalServer: true, localPort: 19191);
+                Assert.IsNotNull(shareWin);
+
+                var shareLockedWin = new ShowCuePlayer.Views.KaraokeShareWindow(
+                    "http://127.0.0.1:19191/remote?session=MIXH88&pwd=1234",
+                    "MIXH88", "1234", isLocalServer: true, localPort: 19191,
+                    allowLanAccess: false,
+                    availableLanBaseUrls: new[] { "http://192.168.6.3:19191", "http://100.85.109.111:19191" });
+                Assert.IsNotNull(shareLockedWin);
+
+                var shareMultiIpWin = new ShowCuePlayer.Views.KaraokeShareWindow(
+                    "http://192.168.6.3:19191/remote?session=MIXH88&pwd=1234",
+                    "MIXH88", "1234", isLocalServer: true, localPort: 19191,
+                    allowLanAccess: true,
+                    availableLanBaseUrls: new[] { "http://192.168.6.3:19191", "http://100.85.109.111:19191" });
+                Assert.IsNotNull(shareMultiIpWin);
+
+                var videoWin = new ShowCuePlayer.Views.VideoWindow();
+                Assert.IsNotNull(videoWin);
+
+                // Phase 1 Stage Console overlays on VideoWindow
+                Assert.IsTrue(videoWin.SetEventBackdrop(true, null));
+                Assert.IsTrue(videoWin.IsEventBackdropActive);
+                Assert.IsTrue(videoWin.SetEventBackdrop(false, null));
+                Assert.IsFalse(videoWin.IsEventBackdropActive);
+
+                videoWin.StartCountdown(95, "Khai mạc");
+                Assert.IsTrue(videoWin.IsCountdownActive);
+                videoWin.StopCountdown();
+                Assert.IsFalse(videoWin.IsCountdownActive);
+
+                videoWin.SetMarquee("🎉 Chào mừng quý khách!", atTop: true);
+                Assert.IsTrue(videoWin.IsMarqueeActive);
+                Assert.IsTrue(videoWin.MarqueeAtTop);
+                videoWin.ApplyStagePreferences("UniformToFill", "slow", "large");
+                videoWin.SetMarquee(null);
+                Assert.IsFalse(videoWin.IsMarqueeActive);
+
+                var tempSettingsDir = Path.Combine(Path.GetTempPath(), $"scp-st-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(tempSettingsDir);
+                try
+                {
+                    var stDb = DatabaseService.CreateForPath(
+                        NullLogger<DatabaseService>.Instance,
+                        Path.Combine(tempSettingsDir, "settings.db"));
+                    var stRepo = new ShowCuePlayer.Database.Repositories.SettingsRepository(
+                        stDb, NullLogger<ShowCuePlayer.Database.Repositories.SettingsRepository>.Instance);
+                    using var stSvc = new SettingsService(stRepo);
+                    using var stAudio = new BassAudioEngine(NullLogger<BassAudioEngine>.Instance);
+                    var settingsVm = new ShowCuePlayer.ViewModels.SettingsViewModel(stSvc, stAudio);
+                    var settingsView = new ShowCuePlayer.Views.SettingsView(settingsVm);
+                    Assert.IsNotNull(settingsView);
+                }
+                finally
+                {
+                    Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                    try { if (Directory.Exists(tempSettingsDir)) Directory.Delete(tempSettingsDir, recursive: true); } catch { }
+                }
+
+                var marqueeDlg = new ShowCuePlayer.Views.MarqueeDialog(
+                    "🎉 Chào mừng!",
+                    currentlyAtTop: false,
+                    ShowCuePlayer.Models.AppSettings.CreateDefaultMarqueePresets());
+                Assert.IsNotNull(marqueeDlg);
+
+                var hotkeyDlg = new ShowCuePlayer.Controls.Dialogs.HotkeyDialog("Ctrl+F1", "Vỗ tay");
+                Assert.IsNotNull(hotkeyDlg);
+
+                var inputDlg = new ShowCuePlayer.Controls.Dialogs.InputDialog("Test", "Prompt", "Val");
+                Assert.IsNotNull(inputDlg);
+            }
+            catch (Exception ex)
+            {
+                staException = ex;
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staException is not null)
+            Assert.Fail($"WPF dialog instantiation threw exception: {staException}");
+    }
+
+    [TestMethod]
+    public void VideoPlayerService_SetTargetScreen_RaisesOutputStateChanged_AndPlaceOffScreenMovesHwnd()
+    {
+        var svc = new VideoPlayerService();
+        int stateEvents = 0;
+        svc.OutputStateChanged += (_, _) => stateEvents++;
+
+        svc.SetPreviewOnlyOutput();
+        Assert.IsTrue(svc.IsPreviewOnlyOutput);
+        int afterPreview = stateEvents;
+        Assert.IsTrue(afterPreview >= 1);
+
+        var primary = System.Windows.Forms.Screen.AllScreens[0];
+        svc.SetTargetScreen(primary, forceFullscreen: true);
+        Assert.IsFalse(svc.IsPreviewOnlyOutput);
+        Assert.IsTrue(stateEvents > afterPreview, "SetTargetScreen must raise OutputStateChanged so UI enables ẨN MÀN TV.");
+
+        Exception? staEx = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                var win = new System.Windows.Window
+                {
+                    Width = 320,
+                    Height = 180,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None
+                };
+                win.Show();
+                try
+                {
+                    var hwnd = new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
+                    // 1. Start offscreen
+                    VideoPlayerService.PlaceOffScreen(win);
+                    // 2. Move fullscreen via Win32 SetWindowPos
+                    VideoPlayerService.PlaceOnScreen(win, primary, showInTaskbar: false, forceFullscreen: true);
+                    Assert.IsTrue(GetWindowRect(hwnd, out var onScreenRect));
+                    Assert.AreEqual(primary.Bounds.Left, onScreenRect.Left);
+                    Assert.AreEqual(primary.Bounds.Top, onScreenRect.Top);
+                    // 3. Move back offscreen — must actually relocate native HWND even though WPF Left was previously -20000
+                    VideoPlayerService.PlaceOffScreen(win);
+                    Assert.IsTrue(GetWindowRect(hwnd, out var offScreenRect));
+                    Assert.IsTrue(offScreenRect.Left <= -10000, $"Expected offscreen Left <= -10000, got {offScreenRect.Left}");
+                    Assert.IsTrue(offScreenRect.Top <= -10000, $"Expected offscreen Top <= -10000, got {offScreenRect.Top}");
+                }
+                finally
+                {
+                    win.Close();
+                }
+            }
+            catch (Exception ex) { staEx = ex; }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staEx is not null)
+            Assert.Fail($"STA PlaceOnScreen/PlaceOffScreen test failed: {staEx}");
+    }
+
+    [TestMethod]
+    public void AppSettings_Phase1EventDefaults_AreOperatorOnlyAndClamped()
+    {
+        var settings = new ShowCuePlayer.Models.AppSettings();
+        Assert.IsFalse(settings.AllowLanRemoteAccess, "Operator-only mode must disable LAN guest access by default.");
+        Assert.AreEqual(18, settings.McTalkoverVolumePercent);
+        Assert.IsTrue(settings.EventMarqueePresets.Count >= 4);
+
+        settings.McTalkoverVolumePercent = 2;
+        settings.EventMarqueePresets = new List<string> { "  ", "" };
+        settings.Validate();
+        Assert.AreEqual(5, settings.McTalkoverVolumePercent);
+        Assert.IsTrue(settings.EventMarqueePresets.Count >= 4, "Empty presets must fall back to defaults.");
+
+        settings.McTalkoverVolumePercent = 95;
+        settings.McTalkoverFadeMs = 50;
+        settings.SafeStartupVolumePercent = 3;
+        settings.EventBackdropStretchMode = "invalid";
+        settings.EventMarqueeSpeed = "ultra";
+        settings.EventMarqueeSize = "huge";
+        settings.TvIdleTitle = "   ";
+        settings.Validate();
+        Assert.AreEqual(50, settings.McTalkoverVolumePercent);
+        Assert.AreEqual(150, settings.McTalkoverFadeMs);
+        Assert.AreEqual(10, settings.SafeStartupVolumePercent);
+        Assert.AreEqual("Uniform", settings.EventBackdropStretchMode);
+        Assert.AreEqual("normal", settings.EventMarqueeSpeed);
+        Assert.AreEqual("medium", settings.EventMarqueeSize);
+        Assert.AreEqual("Chưa có bài hát nào cả", settings.TvIdleTitle);
+        Assert.IsTrue(settings.KeepAwakeDuringShow);
+        Assert.AreEqual("F9", settings.Hotkeys[ShowCuePlayer.Models.HotkeyActions.EventMcTalkover]);
+        Assert.AreEqual("F10", settings.Hotkeys[ShowCuePlayer.Models.HotkeyActions.EventBackdrop]);
+        Assert.AreEqual("F11", settings.Hotkeys[ShowCuePlayer.Models.HotkeyActions.EventBlackout]);
+    }
+
+    [TestMethod]
+    public async Task SettingsService_ExportAndImportJsonBackup_RoundTripsStageSettings()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-bak-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var backupPath = Path.Combine(tempDir, "backup.json");
+        var dbPath = Path.Combine(tempDir, "test.db");
+
+        var db = DatabaseService.CreateForPath(
+            NullLogger<DatabaseService>.Instance, dbPath);
+        await db.InitializeAsync();
+        var repo = new ShowCuePlayer.Database.Repositories.SettingsRepository(
+            db, NullLogger<ShowCuePlayer.Database.Repositories.SettingsRepository>.Instance);
+        using var svc = new SettingsService(repo);
+        try
+        {
+            await svc.LoadAsync();
+            svc.Current.TvIdleTitle = "Gala Dinner 2026";
+            svc.Current.TvIdleSubtitle = "Chào mừng quý khách";
+            svc.Current.EventBackdropStretchMode = "UniformToFill";
+            svc.Current.EventMarqueeSpeed = "slow";
+            svc.Current.EventMarqueeSize = "large";
+            svc.Current.McTalkoverFadeMs = 1000;
+            svc.Current.UseSafeStartupVolume = true;
+            svc.Current.SafeStartupVolumePercent = 70;
+            await svc.ExportToFileAsync(backupPath);
+
+            svc.Current.TvIdleTitle = "Changed";
+            svc.Current.EventMarqueeSpeed = "fast";
+            Assert.IsTrue(await svc.ImportFromFileAsync(backupPath));
+            Assert.AreEqual("Gala Dinner 2026", svc.Current.TvIdleTitle);
+            Assert.AreEqual("Chào mừng quý khách", svc.Current.TvIdleSubtitle);
+            Assert.AreEqual("UniformToFill", svc.Current.EventBackdropStretchMode);
+            Assert.AreEqual("slow", svc.Current.EventMarqueeSpeed);
+            Assert.AreEqual("large", svc.Current.EventMarqueeSize);
+            Assert.AreEqual(1000, svc.Current.McTalkoverFadeMs);
+            Assert.IsTrue(svc.Current.UseSafeStartupVolume);
+            Assert.AreEqual(70, svc.Current.SafeStartupVolumePercent);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_DefaultOperatorOnlyMode_BindsLoopbackWithoutLanUrl()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-lo-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        await using var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            Assert.IsTrue(server.IsRunning);
+            Assert.IsFalse(server.AllowLanAccess);
+            Assert.IsNull(server.LanBaseUrl, "Loopback-only mode must not expose a LAN URL.");
+
+            using var http = new System.Net.Http.HttpClient();
+            var healthResp = await http.GetAsync($"{server.LocalBaseUrl}/health");
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, healthResp.StatusCode);
+
+            var lockedInfoJson = await http.GetStringAsync($"{server.LocalBaseUrl}/api/network/info");
+            using (var lockedDoc = System.Text.Json.JsonDocument.Parse(lockedInfoJson))
+            {
+                Assert.IsFalse(lockedDoc.RootElement.GetProperty("allowLan").GetBoolean());
+                Assert.AreEqual(System.Text.Json.JsonValueKind.Null, lockedDoc.RootElement.GetProperty("lanUrl").ValueKind);
+            }
+
+            var idleConfigJson = await http.GetStringAsync($"{server.LocalBaseUrl}/api/stage/idle-config");
+            using (var idleDoc = System.Text.Json.JsonDocument.Parse(idleConfigJson))
+            {
+                Assert.AreEqual("Chưa có bài hát nào cả", idleDoc.RootElement.GetProperty("title").GetString());
+                Assert.AreEqual("Đang chờ chọn bài hát để phát", idleDoc.RootElement.GetProperty("subtitle").GetString());
+            }
+
+            await server.StopAsync();
+            Assert.IsFalse(server.IsRunning);
+
+            Assert.IsTrue(await server.StartAsync(0, allowLan: true));
+            Assert.IsTrue(server.AllowLanAccess);
+            var lanHealthResp = await http.GetAsync($"{server.LocalBaseUrl}/health");
+            Assert.AreEqual(System.Net.HttpStatusCode.OK, lanHealthResp.StatusCode);
+
+            var lanInfoJson = await http.GetStringAsync($"{server.LocalBaseUrl}/api/network/info");
+            using (var lanDoc = System.Text.Json.JsonDocument.Parse(lanInfoJson))
+            {
+                Assert.IsTrue(lanDoc.RootElement.GetProperty("allowLan").GetBoolean());
+            }
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_SecurityAndRepeatDispose_AreSafe()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-sec-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            server.EnsureSessionRegistered("SEC01", "9876");
+
+            using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(server.LocalBaseUrl) };
+            // Non-object `data` & numeric `password` must return 401 (never unhandled 500)
+            var badCmd = await http.PostAsync(
+                "/api/remote/command",
+                new System.Net.Http.StringContent(
+                    "{\"token\":\"SEC01\",\"command\":\"volume\",\"data\":50,\"password\":1111}",
+                    System.Text.Encoding.UTF8,
+                    "application/json"));
+            Assert.AreEqual(System.Net.HttpStatusCode.Unauthorized, badCmd.StatusCode);
+
+            // Unauthenticated peer joining as role=player must NOT be allowed to push state_sync
+            using var spoofWs = new System.Net.WebSockets.ClientWebSocket();
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await spoofWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(spoofWs, "{\"type\":\"join\",\"token\":\"SEC01\",\"role\":\"player\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(spoofWs, "joined", cts.Token)) { }
+
+            await SendWsJsonAsync(spoofWs, "{\"type\":\"state_sync\",\"state\":{\"spoofed\":true}}", cts.Token);
+            using (var errMsg = await ReceiveWsJsonUntilTypeAsync(spoofWs, "error", cts.Token))
+            {
+                Assert.AreEqual("unauthorized", errMsg.RootElement.GetProperty("error").GetString());
+            }
+
+            // Repeat DisposeAsync must be idempotent without ObjectDisposedException
+            await server.DisposeAsync();
+            await server.DisposeAsync();
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct TestNativeRect { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out TestNativeRect lpRect);
 }

@@ -1,30 +1,45 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using System.Text.Json.Serialization;
 
 namespace ShowCuePlayer.Models;
 
 /// <summary>Một nút âm thanh tùy chỉnh trên soundboard Karaoke.</summary>
-public sealed class KaraokeSoundEffect
+public sealed partial class KaraokeSoundEffect : ObservableObject
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
-    public string Name { get; set; } = "Hiệu ứng";
-    public string FilePath { get; set; } = string.Empty;
-    public bool Loop { get; set; }
+
+    [ObservableProperty]
+    private string _name = "Hiệu ứng";
+
+    [ObservableProperty]
+    private string _filePath = string.Empty;
+
+    [ObservableProperty]
+    private bool _loop;
+
     /// <summary>Per-effect gain (0..1), multiplied by the Karaoke master volume.</summary>
-    public double Volume { get; set; } = 1.0;
+    [ObservableProperty]
+    private double _volume = 1.0;
+
     /// <summary>Global hotkey in OBS-style format, for example Ctrl+Shift+F1.</summary>
-    public string HotkeyText { get; set; } = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HotkeyDisplay))]
+    private string _hotkeyText = string.Empty;
 
-    [JsonIgnore]
-    public bool IsPlaying { get; set; }
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isPlaying;
 
-    [JsonIgnore]
-    public bool IsPaused { get; set; }
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private bool _isPaused;
 
-    [JsonIgnore]
-    public double DurationSeconds { get; set; }
+    [ObservableProperty]
+    [property: JsonIgnore]
+    private double _durationSeconds;
 
     [JsonIgnore]
     public string HotkeyDisplay => string.IsNullOrWhiteSpace(HotkeyText)
-        ? "HOTKEY: —"
+        ? string.Empty
         : $"⌨ {HotkeyText}";
 }

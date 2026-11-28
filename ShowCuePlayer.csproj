@@ -30,6 +30,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="ShowCuePlayer.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Audio Engine -->
     <PackageReference Include="FontAwesome.Sharp" Version="6.6.0" />
     <PackageReference Include="ManagedBass" Version="3.1.0" />
@@ -61,13 +66,19 @@
     <None Remove="ShowCuePlayer.Tests\**\*" />
   </ItemGroup>
 
-  <!-- Copy native bass dlls to output -->
+  <!-- Copy native bass dlls & embedded web UI to output -->
   <ItemGroup>
     <None Update="bass.dll">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
     </None>
+    <None Remove="wwwroot\**\*" />
+    <Content Include="wwwroot\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+    </Content>
   </ItemGroup>
 
 </Project>

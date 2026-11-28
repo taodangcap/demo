@@ -44,18 +44,38 @@ public partial class VideoWindow : Window
     private long _localMediaOperationId;
     private TaskCompletionSource<bool>? _pendingLocalMediaStart;
     private TaskCompletionSource<bool>? _transitionFadeTcs;
+    private bool _isEventBackdropActive;
+    private readonly DispatcherTimer _countdownTimer;
+    private DateTimeOffset _countdownEndsAtUtc;
+    private int _countdownTotalSeconds;
+    private bool _isCountdownActive;
+    private long _countdownGeneration;
+    private string _marqueeText = string.Empty;
+    private bool _marqueeAtTop;
+    private string _marqueeSpeed = "normal";
+    private string _marqueeSize = "medium";
+    private string _backdropStretchMode = "Uniform";
+
+    public bool IsEventBackdropActive => _isEventBackdropActive;
+    public bool IsCountdownActive => _isCountdownActive;
+    public bool IsMarqueeActive => !string.IsNullOrWhiteSpace(_marqueeText);
+    public string MarqueeText => _marqueeText;
+    public bool MarqueeAtTop => _marqueeAtTop;
 
     public event EventHandler? EscapeRequested;
     public event EventHandler? ImageEnded;
     public event EventHandler<string>? KaraokeProcessFailed;
     public event Action<string?, string?>? KaraokeStateChanged;
     public event Action<double, double>? KaraokeProgressChanged;
+    public event EventHandler? CountdownStateChanged;
 
     public VideoWindow()
     {
         InitializeComponent();
         _imageTimer = new DispatcherTimer();
         _imageTimer.Tick += OnImageTimerTick;
+        _countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        _countdownTimer.Tick += OnCountdownTimerTick;
         KaraokeWebView.NavigationStarting += (_, e) =>
         {
             _activeKaraokeNavigationId = e.NavigationId;
@@ -78,6 +98,8 @@ public partial class VideoWindow : Window
             try
             {
                 await ApplyKaraokeVolumeAsync();
+                if (e.IsSuccess)
+                    await ApplyMarqueeToWebViewAsync();
                 if (_isFrozen && e.IsSuccess)
                 {
                     _resumeKaraokeAfterFreeze = true;
@@ -88,7 +110,11 @@ public partial class VideoWindow : Window
             catch (InvalidOperationException) { }
         };
         Player.MediaEnded += Player_MediaEnded;
-        SizeChanged += (_, _) => ScheduleProgramLayout();
+        SizeChanged += (_, _) =>
+        {
+            ScheduleProgramLayout();
+            RestartWpfMarqueeAnimationIfVisible();
+        };
         Loaded += (_, _) => ScheduleProgramLayout();
         ContentRendered += (_, _) => ScheduleProgramLayout();
         StateChanged += (_, _) => ScheduleProgramLayout();
@@ -172,12 +198,15 @@ public partial class VideoWindow : Window
             System.Windows.Threading.DispatcherPriority.Render);
     }
 
+    private bool _karaokeHiddenForOverlay;
+
     public void ShowTestPattern(LedTestPattern pattern)
     {
         ClearSafeScene();
         CancelPendingLocalMediaStart();
         CancelFreezeWithoutResume();
         PauseProgramForOverlay();
+        HideKaraokeForAirspaceOverlay();
         TestPatternOverlay.Children.Clear();
         TestPatternOverlay.Background = pattern switch
         {
@@ -202,10 +231,350 @@ public partial class VideoWindow : Window
         TestPatternOverlay.Visibility = Visibility.Collapsed;
         TestPatternOverlay.Children.Clear();
         TestPatternOverlay.Background = null;
+        RestoreKaraokeAfterAirspaceOverlay();
     }
 
     public void SetBlackout(bool enabled)
-        => BlackoutOverlay.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+    {
+        BlackoutOverlay.BeginAnimation(OpacityProperty, null);
+        if (enabled)
+        {
+            HideKaraokeForAirspaceOverlay();
+            BlackoutOverlay.Opacity = 0;
+            BlackoutOverlay.Visibility = Visibility.Visible;
+            BlackoutOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+            SyncMarqueeOverlayVisibility();
+        }
+        else
+        {
+            BlackoutOverlay.Opacity = 0;
+            BlackoutOverlay.Visibility = Visibility.Collapsed;
+            RestoreKaraokeAfterAirspaceOverlay();
+        }
+    }
+
+    /// <summary>
+    /// Non-destructive Event Backdrop overlay (company logo / wedding photo / stage graphic).
+    /// Keeps Karaoke WebView session alive underneath while safely hiding HwndHost airspace.
+    /// </summary>
+    public bool SetEventBackdrop(bool enabled, string? imagePath)
+    {
+        SafeSceneOverlay.BeginAnimation(OpacityProperty, null);
+        if (!enabled)
+        {
+            _isEventBackdropActive = false;
+            SafeSceneOverlay.Opacity = 1;
+            SafeSceneOverlay.Visibility = Visibility.Collapsed;
+            SafeSceneImage.Source = null;
+            RestoreKaraokeAfterAirspaceOverlay();
+            return true;
+        }
+
+        try
+        {
+            SafeSceneImage.Source = !string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath)
+                ? LoadDisplayBitmap(imagePath)
+                : LoadBuiltInLogoBitmap();
+        }
+        catch
+        {
+            try
+            {
+                SafeSceneImage.Source = LoadBuiltInLogoBitmap();
+            }
+            catch
+            {
+                SafeSceneImage.Source = null;
+                _isEventBackdropActive = false;
+                SafeSceneOverlay.Visibility = Visibility.Collapsed;
+                RestoreKaraokeAfterAirspaceOverlay();
+                return false;
+            }
+        }
+
+        _isEventBackdropActive = true;
+        HideKaraokeForAirspaceOverlay();
+        SafeSceneOverlay.Opacity = 0;
+        SafeSceneOverlay.Visibility = Visibility.Visible;
+        SafeSceneOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)));
+        SyncMarqueeOverlayVisibility();
+        return SafeSceneImage.Source is not null;
+    }
+
+    public void StartCountdown(int totalSeconds, string? title = null)
+    {
+        totalSeconds = Math.Clamp(totalSeconds, 1, 36000);
+        _countdownGeneration++;
+        _countdownTotalSeconds = totalSeconds;
+        _countdownEndsAtUtc = DateTimeOffset.UtcNow.AddSeconds(totalSeconds);
+        _isCountdownActive = true;
+
+        CountdownTitleText.Text = string.IsNullOrWhiteSpace(title)
+            ? "SẮP BẮT ĐẦU CHƯƠNG TRÌNH"
+            : title.Trim().ToUpperInvariant();
+        CountdownProgressFill.Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xB3, 0x00));
+
+        HideKaraokeForAirspaceOverlay();
+        CountdownOverlay.Visibility = Visibility.Visible;
+        UpdateCountdownVisuals();
+        _countdownTimer.Start();
+        SyncMarqueeOverlayVisibility();
+        CountdownStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void StopCountdown()
+    {
+        var wasActive = _isCountdownActive || CountdownOverlay.Visibility == Visibility.Visible;
+        _countdownGeneration++;
+        _countdownTimer.Stop();
+        _isCountdownActive = false;
+        CountdownOverlay.Visibility = Visibility.Collapsed;
+        RestoreKaraokeAfterAirspaceOverlay();
+        if (wasActive)
+            CountdownStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void OnCountdownTimerTick(object? sender, EventArgs e)
+    {
+        if (!_isCountdownActive)
+        {
+            _countdownTimer.Stop();
+            return;
+        }
+        UpdateCountdownVisuals();
+    }
+
+    private void UpdateCountdownVisuals()
+    {
+        var remaining = _countdownEndsAtUtc - DateTimeOffset.UtcNow;
+        var remainingSeconds = Math.Max(0, remaining.TotalSeconds);
+        var displaySeconds = (int)Math.Ceiling(remainingSeconds);
+
+        if (displaySeconds <= 0)
+        {
+            _countdownTimer.Stop();
+            CountdownClockText.Text = "🎉 BẮT ĐẦU!";
+            CountdownProgressFill.Width = 600;
+            CountdownProgressFill.Background = new SolidColorBrush(Color.FromRgb(0x00, 0xE6, 0x76));
+            var gen = _countdownGeneration;
+            _ = AutoDismissFinishedCountdownAsync(gen);
+            return;
+        }
+
+        var span = TimeSpan.FromSeconds(displaySeconds);
+        CountdownClockText.Text = span.TotalHours >= 1
+            ? $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{span.Minutes:00}:{span.Seconds:00}";
+
+        var ratio = _countdownTotalSeconds > 0
+            ? Math.Clamp(remainingSeconds / _countdownTotalSeconds, 0, 1)
+            : 0;
+        CountdownProgressFill.Width = Math.Round(600.0 * ratio);
+    }
+
+    private async Task AutoDismissFinishedCountdownAsync(long generation)
+    {
+        try
+        {
+            await Task.Delay(2500);
+            if (_countdownGeneration != generation || !_isCountdownActive)
+                return;
+            Dispatcher.Invoke(StopCountdown);
+        }
+        catch { /* window closed */ }
+    }
+
+    public void ApplyStagePreferences(string? backdropStretchMode, string? marqueeSpeed, string? marqueeSize)
+    {
+        _backdropStretchMode = string.Equals(backdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
+            ? "UniformToFill"
+            : "Uniform";
+        SafeSceneImage.Stretch = _backdropStretchMode == "UniformToFill"
+            ? Stretch.UniformToFill
+            : Stretch.Uniform;
+
+        _marqueeSpeed = marqueeSpeed?.Trim().ToLowerInvariant() switch
+        {
+            "slow" => "slow",
+            "fast" => "fast",
+            _ => "normal"
+        };
+        _marqueeSize = marqueeSize?.Trim().ToLowerInvariant() switch
+        {
+            "small" => "small",
+            "large" => "large",
+            _ => "medium"
+        };
+
+        var (wpfFont, barHeight, topOffset) = _marqueeSize switch
+        {
+            "small" => (22.0, 46.0, 8.0),
+            "large" => (36.0, 68.0, 10.0),
+            _ => (28.0, 56.0, 9.0)
+        };
+        MarqueeTextBlock.FontSize = wpfFont;
+        MarqueeOverlay.Height = barHeight;
+        Canvas.SetTop(MarqueeTextBlock, topOffset);
+
+        if (IsMarqueeActive)
+        {
+            RestartWpfMarqueeAnimationIfVisible();
+            _ = ApplyMarqueeToWebViewAsync();
+        }
+    }
+
+    public void SetMarquee(string? text, bool atTop = false)
+    {
+        _marqueeText = text?.Trim() ?? string.Empty;
+        _marqueeAtTop = atTop;
+        SyncMarqueeOverlayVisibility();
+        _ = ApplyMarqueeToWebViewAsync();
+    }
+
+    private void SyncMarqueeOverlayVisibility()
+    {
+        var shouldShowWpfBar = !string.IsNullOrWhiteSpace(_marqueeText)
+                               && BlackoutOverlay.Visibility != Visibility.Visible
+                               && KaraokeWebView.Visibility != Visibility.Visible;
+        if (!shouldShowWpfBar)
+        {
+            MarqueeTextBlock.BeginAnimation(Canvas.LeftProperty, null);
+            MarqueeOverlay.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        MarqueeOverlay.VerticalAlignment = _marqueeAtTop ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+        MarqueeTextBlock.Text = _marqueeText;
+        MarqueeOverlay.Visibility = Visibility.Visible;
+        Dispatcher.BeginInvoke(RestartWpfMarqueeAnimationIfVisible, DispatcherPriority.Loaded);
+    }
+
+    private void RestartWpfMarqueeAnimationIfVisible()
+    {
+        if (MarqueeOverlay.Visibility != Visibility.Visible || string.IsNullOrWhiteSpace(_marqueeText))
+            return;
+
+        MarqueeTextBlock.BeginAnimation(Canvas.LeftProperty, null);
+        MarqueeTextBlock.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var trackWidth = ProgramCanvas.ActualWidth > 40 ? ProgramCanvas.ActualWidth : (ActualWidth > 40 ? ActualWidth : 1280);
+        var textWidth = Math.Max(120, MarqueeTextBlock.DesiredSize.Width);
+        var totalDistance = trackWidth + textWidth + 60;
+        var pxPerSec = _marqueeSpeed switch
+        {
+            "slow" => 92.0,
+            "fast" => 195.0,
+            _ => 135.0
+        };
+        var durationSeconds = Math.Clamp(totalDistance / pxPerSec, 5.5, 58.0);
+
+        var animation = new DoubleAnimation(trackWidth + 24, -textWidth - 36, TimeSpan.FromSeconds(durationSeconds))
+        {
+            RepeatBehavior = RepeatBehavior.Forever
+        };
+        MarqueeTextBlock.BeginAnimation(Canvas.LeftProperty, animation);
+    }
+
+    private async Task ApplyMarqueeToWebViewAsync()
+    {
+        try
+        {
+            var core = KaraokeWebView.CoreWebView2;
+            if (core is null) return;
+
+            if (string.IsNullOrWhiteSpace(_marqueeText))
+            {
+                await core.ExecuteScriptAsync(
+                    "(function(){var b=document.getElementById('__scpMarqueeBar');if(b)b.remove();})();");
+                return;
+            }
+
+            var escapedText = System.Text.Json.JsonSerializer.Serialize(_marqueeText);
+            var posCss = _marqueeAtTop ? "top:0;bottom:auto;" : "bottom:0;top:auto;";
+            var baseDuration = 10.0 + _marqueeText.Length * 0.16;
+            var speedFactor = _marqueeSpeed switch
+            {
+                "slow" => 1.45,
+                "fast" => 0.68,
+                _ => 1.0
+            };
+            var durationSec = Math.Clamp(baseDuration * speedFactor, 6.0, 56.0)
+                .ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            var fontPx = _marqueeSize switch
+            {
+                "small" => "22px",
+                "large" => "36px",
+                _ => "28px"
+            };
+            var padCss = _marqueeSize switch
+            {
+                "small" => "7px 0",
+                "large" => "13px 0",
+                _ => "10px 0"
+            };
+
+            var script =
+                "(function(){" +
+                "var style=document.getElementById('__scpMarqueeStyle');" +
+                "if(!style){style=document.createElement('style');style.id='__scpMarqueeStyle';" +
+                "style.textContent='@keyframes __scpMarqueeMove{0%{transform:translate3d(100vw,0,0);}100%{transform:translate3d(-100%,0,0);}}';" +
+                "document.head.appendChild(style);}" +
+                "var bar=document.getElementById('__scpMarqueeBar');" +
+                "if(!bar){bar=document.createElement('div');bar.id='__scpMarqueeBar';document.body.appendChild(bar);}" +
+                "bar.style.cssText='position:fixed;left:0;right:0;" + posCss +
+                "z-index:2147483646;pointer-events:none;overflow:hidden;white-space:nowrap;" +
+                "background:rgba(10,14,22,0.88);border-top:2px solid #FFB300;border-bottom:2px solid #FFB300;" +
+                "padding:" + padCss + ";box-shadow:0 4px 18px rgba(0,0,0,0.65);';" +
+                "bar.textContent='';" +
+                "var span=document.createElement('span');" +
+                "span.textContent=" + escapedText + ";" +
+                "span.style.cssText='display:inline-block;color:#FFF6D6;font:700 " + fontPx + "/1.2 \"Segoe UI\",Arial,sans-serif;" +
+                "letter-spacing:0.4px;will-change:transform;animation:__scpMarqueeMove " + durationSec + "s linear infinite;';" +
+                "bar.appendChild(span);" +
+                "})();";
+            await core.ExecuteScriptAsync(script);
+        }
+        catch { /* navigation in progress */ }
+    }
+
+    public bool IsKaraokeSessionActive
+        => KaraokeWebView.Visibility == Visibility.Visible || _karaokeHiddenForOverlay;
+
+    private bool HasBlockingAirspaceOverlay()
+        => BlackoutOverlay.Visibility == Visibility.Visible
+           || TestPatternOverlay.Visibility == Visibility.Visible
+           || SafeSceneOverlay.Visibility == Visibility.Visible
+           || CountdownOverlay.Visibility == Visibility.Visible;
+
+    private void HideKaraokeForAirspaceOverlay()
+    {
+        if (KaraokeWebView.Visibility == Visibility.Visible)
+        {
+            _karaokeHiddenForOverlay = true;
+            KaraokeWebView.Visibility = Visibility.Collapsed;
+        }
+        SyncMarqueeOverlayVisibility();
+    }
+
+    private void RestoreKaraokeAfterAirspaceOverlay()
+    {
+        if (!_karaokeHiddenForOverlay)
+        {
+            SyncMarqueeOverlayVisibility();
+            return;
+        }
+        if (HasBlockingAirspaceOverlay())
+        {
+            SyncMarqueeOverlayVisibility();
+            return;
+        }
+        _karaokeHiddenForOverlay = false;
+        KaraokeWebView.Visibility = Visibility.Visible;
+        SyncMarqueeOverlayVisibility();
+        _ = ApplyMarqueeToWebViewAsync();
+    }
+
+    private static BitmapImage LoadBuiltInLogoBitmap()
+        => new(new Uri("pack://application:,,,/ShowCuePlayer;component/Assets/logo.png", UriKind.Absolute));
 
     public bool ShowSafeScene(string? imagePath)
     {
@@ -217,7 +586,7 @@ public partial class VideoWindow : Window
         {
             SafeSceneImage.Source = !string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath)
                 ? LoadDisplayBitmap(imagePath)
-                : new BitmapImage(new Uri("pack://application:,,,/Assets/logo.png", UriKind.Absolute));
+                : LoadBuiltInLogoBitmap();
             SafeSceneOverlay.Visibility = Visibility.Visible;
             return SafeSceneImage.Source is not null;
         }
@@ -225,8 +594,7 @@ public partial class VideoWindow : Window
         {
             try
             {
-                SafeSceneImage.Source = new BitmapImage(
-                    new Uri("pack://application:,,,/Assets/logo.png", UriKind.Absolute));
+                SafeSceneImage.Source = LoadBuiltInLogoBitmap();
                 SafeSceneOverlay.Visibility = Visibility.Visible;
                 return true;
             }
@@ -242,8 +610,12 @@ public partial class VideoWindow : Window
 
     public void ClearSafeScene()
     {
+        _isEventBackdropActive = false;
+        SafeSceneOverlay.BeginAnimation(OpacityProperty, null);
+        SafeSceneOverlay.Opacity = 1;
         SafeSceneOverlay.Visibility = Visibility.Collapsed;
         SafeSceneImage.Source = null;
+        RestoreKaraokeAfterAirspaceOverlay();
     }
 
     public Task FadeTransitionMaskAsync(double targetOpacity, double durationSeconds)
@@ -466,7 +838,16 @@ public partial class VideoWindow : Window
                 if (navigationId == args.NavigationId)
                     completed.TrySetResult(args.IsSuccess);
             };
-            KaraokeWebView.Visibility = Visibility.Visible;
+            if (HasBlockingAirspaceOverlay())
+            {
+                _karaokeHiddenForOverlay = true;
+                KaraokeWebView.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                KaraokeWebView.Visibility = Visibility.Visible;
+            }
+            SyncMarqueeOverlayVisibility();
             Helpers.WebView2Performance.TrimMemoryWorkingSet(core, lowMemory: false);
             try
             {
@@ -550,7 +931,7 @@ public partial class VideoWindow : Window
                 "(function(){" +
                 "if(window.self !== window.top) return;" +
                 "(async function(){try{" +
-                "if(!location.hostname.includes('huy.sale') && !location.hostname.includes('localhost'))return;" +
+                "if(!location.hostname.includes('huy.sale'))return;" +
                 "if(sessionStorage.getItem('__scpCacheResetV3'))return;" +
                 "sessionStorage.setItem('__scpCacheResetV3','1');let changed=false;" +
                 "if('serviceWorker' in navigator){let regs=await navigator.serviceWorker.getRegistrations();" +
@@ -558,6 +939,9 @@ public partial class VideoWindow : Window
                 "if('caches' in window){let keys=await caches.keys();for(let k of keys){changed=(await caches.delete(k))||changed;}}" +
                 "if(changed){let u=new URL(location.href);u.searchParams.set('_scp',Date.now().toString());location.replace(u.toString());}" +
                 "}catch(_){}})();" +
+                "if(!window.__scpEscHook){window.__scpEscHook=true;window.addEventListener('keydown',function(e){" +
+                "if(e.key!=='Escape')return;e.preventDefault();e.stopPropagation();" +
+                "try{if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('ESC');}catch(_){}},true);}" +
                 "try{window.__scpAutoNext=new URL(location.href).searchParams.get('autonext')==='1';}" +
                 "catch(_){window.__scpAutoNext=false;}" +
                 "document.addEventListener('ended',function(e){" +
@@ -588,7 +972,21 @@ public partial class VideoWindow : Window
         catch { message = e.WebMessageAsJson ?? string.Empty; }
         if (string.IsNullOrWhiteSpace(message)) return;
 
+        if (message.Trim().Equals("ESC", StringComparison.OrdinalIgnoreCase))
+        {
+            EscapeRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         var action = ExtractKaraokeMessageField(message, "action");
+        if (!string.IsNullOrWhiteSpace(action) &&
+            (action.Equals("esc", StringComparison.OrdinalIgnoreCase) ||
+             action.Equals("escape", StringComparison.OrdinalIgnoreCase)))
+        {
+            EscapeRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         if (!string.IsNullOrWhiteSpace(action) &&
             !action.Equals("progress", StringComparison.OrdinalIgnoreCase))
         {
@@ -599,7 +997,7 @@ public partial class VideoWindow : Window
                        ?? ExtractKaraokeMessageNumber(message, "currentTime")
                        ?? ExtractKaraokeMessageNumber(message, "time");
         var duration = ExtractKaraokeMessageNumber(message, "duration");
-        if (_isKaraokePlaying && position is >= 0 && duration is > 0)
+        if (position is >= 0 && duration is > 0)
             KaraokeProgressChanged?.Invoke(position.Value, duration.Value);
 
         if (string.IsNullOrWhiteSpace(action) ||
@@ -799,12 +1197,12 @@ public partial class VideoWindow : Window
             var core = KaraokeWebView.CoreWebView2;
             if (core is null) return;
             var value = _karaokeVolume.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var effectiveMuted = _karaokeMuted || !_isKaraokePlaying;
+            var effectiveMuted = _karaokeMuted;
             var muted = effectiveMuted ? "true" : "false";
             var percent = (_karaokeVolume * 100).ToString(System.Globalization.CultureInfo.InvariantCulture);
             core.IsMuted = effectiveMuted;
             if (!effectiveMuted)
-                PostMessage($"{{\"type\":\"karaoke\",\"action\":\"volume\",\"value\":{percent}}}");
+                PostMessage($"{{\"type\":\"karaoke\",\"action\":\"volume\",\"value\":{percent},\"scale\":\"percent\"}}");
             PostMessage($"{{\"type\":\"karaoke\",\"action\":\"mute\",\"muted\":{muted}}}");
             await core.ExecuteScriptAsync($"document.querySelectorAll('video').forEach(e=>{{e.muted={muted};e.volume={value};}});");
         }
@@ -1054,6 +1452,7 @@ public partial class VideoWindow : Window
     /// <summary>Clear media, show black + logo (safe between songs).</summary>
     public void ShowStandby()
     {
+        StopCountdown();
         ClearSafeScene();
         CancelPendingLocalMediaStart();
         ClearTestPattern();
@@ -1300,6 +1699,10 @@ public partial class VideoWindow : Window
         CancelPendingLocalMediaStart();
         _transitionFadeTcs?.TrySetResult(false);
         _transitionFadeTcs = null;
+        _countdownGeneration++;
+        _countdownTimer.Stop();
+        _countdownTimer.Tick -= OnCountdownTimerTick;
+        MarqueeTextBlock.BeginAnimation(Canvas.LeftProperty, null);
         _imageTimer.Stop();
         _imageTimer.Tick -= OnImageTimerTick;
         Player.MediaEnded -= Player_MediaEnded;

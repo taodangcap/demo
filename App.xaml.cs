@@ -60,12 +60,26 @@ public partial class App : Application
 
         await _host.StartAsync();
 
-        // Initialize database schema
+        // Initialize database schema & settings
         var db = _host.Services.GetRequiredService<IDatabaseService>();
         await db.InitializeAsync();
+        var settings = _host.Services.GetRequiredService<ISettingsService>();
+        await settings.LoadAsync();
+
+        if (settings.Current.UseEmbeddedKaraokeServer)
+        {
+            var localServer = _host.Services.GetRequiredService<ILocalKaraokeServer>();
+            await localServer.StartAsync(
+                settings.Current.EmbeddedKaraokePort,
+                settings.Current.AllowLanRemoteAccess);
+        }
+
+        // Pre-warm shared WebView2 output environment while MainWindow initializes
+        _ = Helpers.WebView2Performance.GetOutputEnvironmentAsync();
 
         // Show main window
         var mainWindow = _host.Services.GetRequiredService<MainWindow>();
+        MainWindow = mainWindow;
         mainWindow.Show();
     }
 
@@ -83,6 +97,9 @@ public partial class App : Application
 
         // ── Application Services ──────────────────────────────────
         services.AddSingleton<ISettingsService, SettingsService>();
+        services.AddSingleton<KaraokeSessionHub>();
+        services.AddSingleton<YouTubeProxyService>();
+        services.AddSingleton<ILocalKaraokeServer, LocalKaraokeServer>();
         services.AddSingleton<IMetadataService, MetadataService>();
         services.AddSingleton<IImportService, ImportService>();
         services.AddSingleton<IHotkeyService, HotkeyService>();
@@ -100,21 +117,47 @@ public partial class App : Application
         services.AddTransient<SettingsView>();
     }
 
-    protected override async void OnExit(ExitEventArgs e)
+    protected override void OnExit(ExitEventArgs e)
     {
-        if (_host is not null)
+        var host = _host;
+        _host = null;
+        if (host is not null)
         {
             try
             {
-                var audio = _host.Services.GetService<IAudioEngine>();
-                audio?.Dispose();
-                var hotkeys = _host.Services.GetService<IHotkeyService>();
-                hotkeys?.Dispose();
+                host.Services.GetService<IVideoPlayerService>()?.SetOutputEnabled(false);
             }
             catch (Exception ex) { LogCrash(ex, showDialog: false); }
 
-            await _host.StopAsync(TimeSpan.FromSeconds(3));
-            _host.Dispose();
+            try
+            {
+                host.Services.GetService<IHotkeyService>()?.Dispose();
+                host.Services.GetService<IAudioEngine>()?.Dispose();
+            }
+            catch (Exception ex) { LogCrash(ex, showDialog: false); }
+
+            try
+            {
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        var localServer = host.Services.GetService<ILocalKaraokeServer>();
+                        if (localServer is not null)
+                            await localServer.StopAsync().ConfigureAwait(false);
+                    }
+                    catch { /* ignore shutdown errors */ }
+
+                    try
+                    {
+                        await host.StopAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                    }
+                    catch { /* ignore shutdown errors */ }
+                }).Wait(TimeSpan.FromSeconds(3));
+            }
+            catch (Exception ex) { LogCrash(ex, showDialog: false); }
+
+            try { host.Dispose(); } catch { /* ignore */ }
         }
         base.OnExit(e);
     }

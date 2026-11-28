@@ -30,6 +30,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly IVideoPlayerService _videoPlayer;
     private readonly IPreloadManager _preload;
     private readonly ICrossfadeEngine _crossfade;
+    private readonly ILocalKaraokeServer _localServer;
     private readonly System.Windows.Threading.DispatcherTimer _autoSaveTimer;
     private readonly System.Windows.Threading.DispatcherTimer _nowNextTimer;
     private readonly SemaphoreSlim _importGate = new(1, 1);
@@ -101,6 +102,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isLedBlackout;
     [ObservableProperty] private bool _isLedFrozen;
     [ObservableProperty] private bool _isSafeScene;
+    [ObservableProperty] private bool _isEventBackdropActive;
+    [ObservableProperty] private bool _isCountdownActive;
+    [ObservableProperty] private bool _isMarqueeActive;
+    [ObservableProperty] private bool _isMcTalkoverActive;
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsShowWorkspace))]
     [NotifyPropertyChangedFor(nameof(IsMixerWorkspace))]
@@ -164,8 +169,54 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _karaokeSessionPassword = "1234";
     [ObservableProperty] private bool _isUsingDefaultSession = true;
     [ObservableProperty] private string _karaokeRemoteUrl = "https://huy.sale/remote?session=";
+    /// <summary>LAN-reachable guest remote URL when embedded server is active.</summary>
+    [ObservableProperty] private string _karaokeShareUrl = string.Empty;
+    private readonly SemaphoreSlim _embeddedServerGate = new(1, 1);
+    private int _lastAppliedEmbeddedPort = 19191;
+    private bool _lastAppliedAllowLan;
+    private bool _keepAwakeHeld;
+
     /// <summary>OUTPUT master player URL (registers remote session).</summary>
     [ObservableProperty] private string _karaokePlayerUrl = "https://huy.sale/player";
+    [ObservableProperty] private int _connectedRemoteCount;
+    public bool AllowLanRemoteAccess => Settings.Current.AllowLanRemoteAccess;
+    public bool IsLanServerListening => _localServer.IsRunning && _localServer.AllowLanAccess;
+    public IReadOnlyList<string> AvailableLanBaseUrls => _localServer.GetAllLanBaseUrls();
+    public string ConnectedRemoteBadgeText => ConnectedRemoteCount > 0
+        ? $"📱 {ConnectedRemoteCount} thiết bị"
+        : "📱 0 khách";
+    public bool IsEmbeddedServerRunning => _localServer.IsRunning;
+    public int EmbeddedServerPort => _localServer.Port;
+    public string EmbeddedServerBadgeText => _localServer.IsRunning
+        ? (_localServer.AllowLanAccess
+            ? $"LOCAL LAN :{_localServer.Port}"
+            : $"🔒 CHỈ MÁY CHỦ · :{_localServer.Port}")
+        : "REMOTE API";
+
+    /// <summary>Live-toggle LAN remote access, persist settings, and await Kestrel rebind before returning.</summary>
+    public async Task<bool> SetAllowLanRemoteAccessAsync(bool allowLan)
+    {
+        Settings.Current.AllowLanRemoteAccess = allowLan;
+        await Settings.SaveAsync();
+        await ApplyEmbeddedServerSettingAsync(Settings.Current);
+        OnPropertyChanged(nameof(AllowLanRemoteAccess));
+        OnPropertyChanged(nameof(IsLanServerListening));
+        OnPropertyChanged(nameof(AvailableLanBaseUrls));
+        OnPropertyChanged(nameof(EmbeddedServerBadgeText));
+        return _localServer.IsRunning && _localServer.AllowLanAccess == allowLan;
+    }
+    public bool CanOpenFullscreen => SelectedVideoScreen?.Screen is not null;
+    public bool CanTurnOffExternalOutput => IsKaraokeOutputOn && !_videoPlayer.IsPreviewOnlyOutput;
+
+    partial void OnConnectedRemoteCountChanged(int value)
+        => OnPropertyChanged(nameof(ConnectedRemoteBadgeText));
+
+    public Task<bool> SendKaraokeHubCommandAsync(string command, object? data = null)
+    {
+        if (!_localServer.IsRunning || string.IsNullOrWhiteSpace(KaraokeSessionId))
+            return Task.FromResult(false);
+        return _localServer.SendCommandAsync(KaraokeSessionId, command, data, KaraokeSessionPassword);
+    }
 
     /// <summary>Màn chiếu karaoke (secondary) đang bật.</summary>
     [ObservableProperty] private bool _isKaraokeOutputOn;
@@ -207,7 +258,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IHotkeyService hotkeys,
         IVideoPlayerService videoPlayer,
         IPreloadManager preload,
-        ICrossfadeEngine crossfade)
+        ICrossfadeEngine crossfade,
+        ILocalKaraokeServer localServer)
     {
         _services = services;
         _audio = audio;
@@ -219,6 +271,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _videoPlayer = videoPlayer;
         _preload = preload;
         _crossfade = crossfade;
+        _localServer = localServer;
 
         _hotkeys.HotkeyPressed += OnHotkeyPressed;
 
@@ -236,11 +289,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _nowNextTimer.Start();
 
         _videoPlayer.OutputStateChanged += OnVideoOutputStateChanged;
+        _localServer.RemoteClientsChanged += OnLocalServerRemoteClientsChanged;
         Settings.SettingsChanged += OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         LoadVideoScreens();
         InitializationTask = InitializeAsync();
+    }
+
+    private void OnLocalServerRemoteClientsChanged(string token, int remoteCount)
+    {
+        if (!string.Equals(token, KaraokeSessionId?.Trim(), StringComparison.OrdinalIgnoreCase))
+            return;
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+        dispatcher.BeginInvoke(() => ConnectedRemoteCount = remoteCount);
     }
 
     private void OnSettingsServiceChanged(object? sender, EventArgs e)
@@ -250,15 +313,93 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         void Apply()
         {
             var s = Settings.Current;
-            if (Math.Abs(MasterVolume - s.MasterVolume) > 0.001)
+            // Only apply saved MasterVolume when Windows Core Audio is unavailable;
+            // otherwise WindowsSystemVolumeMonitor keeps OS & slider synced without surprise volume jumps/unmutes on Settings save/import.
+            if (!WindowsAudioOutputService.TryGetEndpointVolume(s.KaraokeAudioEndpointId, out _, out _)
+                && Math.Abs(MasterVolume - s.MasterVolume) > 0.004)
+            {
                 MasterVolume = s.MasterVolume;
+            }
             if (s.AutoSaveEnabled && !_autoSaveTimer.IsEnabled)
                 _autoSaveTimer.Start();
             else if (!s.AutoSaveEnabled && _autoSaveTimer.IsEnabled)
                 _autoSaveTimer.Stop();
+
+            ApplyKeepAwakeSetting(s.KeepAwakeDuringShow);
+            _videoPlayer.ApplyStagePreferences(s.EventBackdropStretchMode, s.EventMarqueeSpeed, s.EventMarqueeSize);
+
+            OnPropertyChanged(nameof(AllowLanRemoteAccess));
+            bool roomChanged = false;
+            if (!string.IsNullOrWhiteSpace(s.KaraokeSessionId) &&
+                !string.Equals(KaraokeSessionId?.Trim(), s.KaraokeSessionId.Trim(), StringComparison.Ordinal))
+            {
+                KaraokeSessionId = s.KaraokeSessionId.Trim();
+                roomChanged = true;
+            }
+            if (!string.Equals(KaraokeSessionPassword?.Trim() ?? string.Empty, s.KaraokeSessionPassword?.Trim() ?? string.Empty, StringComparison.Ordinal))
+            {
+                KaraokeSessionPassword = s.KaraokeSessionPassword?.Trim() ?? string.Empty;
+                roomChanged = true;
+            }
+            if (roomChanged)
+            {
+                RebuildKaraokeUrls(commitToHub: true);
+                RefreshKaraokeStatusUi();
+                KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
+            }
+            _ = ApplyEmbeddedServerSettingAsync(s);
         }
         if (dispatcher.CheckAccess()) Apply();
         else dispatcher.BeginInvoke(Apply);
+    }
+
+    private async Task ApplyEmbeddedServerSettingAsync(AppSettings s)
+    {
+        await _embeddedServerGate.WaitAsync();
+        try
+        {
+            bool changed = false;
+            var requestedPort = Math.Clamp(s.EmbeddedKaraokePort, 1024, 65535);
+            var requestedAllowLan = s.AllowLanRemoteAccess;
+            if (s.UseEmbeddedKaraokeServer && !_localServer.IsRunning)
+            {
+                await _localServer.StartAsync(requestedPort, requestedAllowLan);
+                _lastAppliedEmbeddedPort = requestedPort;
+                _lastAppliedAllowLan = requestedAllowLan;
+                changed = true;
+            }
+            else if (!s.UseEmbeddedKaraokeServer && _localServer.IsRunning)
+            {
+                await _localServer.StopAsync();
+                changed = true;
+            }
+            else if (s.UseEmbeddedKaraokeServer && _localServer.IsRunning &&
+                     (requestedPort != _lastAppliedEmbeddedPort || requestedAllowLan != _lastAppliedAllowLan))
+            {
+                await _localServer.StopAsync();
+                await _localServer.StartAsync(requestedPort, requestedAllowLan);
+                _lastAppliedEmbeddedPort = requestedPort;
+                _lastAppliedAllowLan = requestedAllowLan;
+                changed = true;
+            }
+
+            if (changed)
+            {
+                OnPropertyChanged(nameof(IsEmbeddedServerRunning));
+                OnPropertyChanged(nameof(EmbeddedServerPort));
+                OnPropertyChanged(nameof(AllowLanRemoteAccess));
+                OnPropertyChanged(nameof(IsLanServerListening));
+                OnPropertyChanged(nameof(AvailableLanBaseUrls));
+                OnPropertyChanged(nameof(EmbeddedServerBadgeText));
+                RebuildKaraokeUrls(commitToHub: true);
+                RefreshKaraokeStatusUi();
+                KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+        finally
+        {
+            _embeddedServerGate.Release();
+        }
     }
 
     private void LoadVideoScreens()
@@ -295,6 +436,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _reloadingVideoScreens = false;
             OnPropertyChanged(nameof(FullscreenButtonText));
+            OnPropertyChanged(nameof(CanOpenFullscreen));
         }
 
         // Initial/settings load: remember the target without opening or moving a live window.
@@ -370,6 +512,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnSelectedVideoScreenChanged(VideoScreenInfo? value)
     {
         OnPropertyChanged(nameof(FullscreenButtonText));
+        OnPropertyChanged(nameof(CanOpenFullscreen));
         if (!_reloadingVideoScreens && value is not null)
         {
             if (_videoPlayer.IsPreviewOnlyOutput)
@@ -434,6 +577,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     RefreshKaraokeStatusUi();
                 }
             }
+            else if (IsKaraokeOutputOn && _videoPlayer.IsPreviewOnlyOutput)
+            {
+                ProgramOutputModeText = "PROGRAM · PREVIEW";
+                RefreshKaraokeStatusUi();
+            }
             IsOutputPlaying = _videoPlayer.IsPlaying;
             IsLedBlackout = _videoPlayer.IsBlackout;
             IsMixerProgramMuted = _videoPlayer.IsMuted;
@@ -441,7 +589,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 IsMixerFadeToBlack = false;
             IsLedFrozen = _videoPlayer.IsFrozen;
             IsSafeScene = _videoPlayer.IsSafeScene;
+            IsEventBackdropActive = _videoPlayer.IsEventBackdropActive;
+            IsCountdownActive = _videoPlayer.IsCountdownActive;
+            IsMarqueeActive = _videoPlayer.IsMarqueeActive;
             OnPropertyChanged(nameof(MixerProgramTitle));
+            OnPropertyChanged(nameof(CanTurnOffExternalOutput));
             RefreshOutputStatus();
         });
     }
@@ -458,6 +610,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             OutputStatusText = "Tắt";
         else if (_videoPlayer.IsBlackout)
             OutputStatusText = "BLACKOUT";
+        else if (_videoPlayer.IsCountdownActive)
+            OutputStatusText = "ĐẾM NGƯỢC";
+        else if (_videoPlayer.IsEventBackdropActive)
+            OutputStatusText = "BACKDROP";
         else if (_videoPlayer.IsSafeScene)
             OutputStatusText = "SAFE SCENE";
         else if (_videoPlayer.ActiveTestPattern is LedTestPattern pattern)
@@ -476,11 +632,31 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         await Settings.LoadAsync();
         _audio.ConfigureBuffer(Settings.Current.AudioBufferMs);
-        MasterVolume = Settings.Current.MasterVolume;
+        if (Settings.Current.UseSafeStartupVolume)
+        {
+            var safeVol = Math.Clamp(Settings.Current.SafeStartupVolumePercent, 10, 100) / 100.0;
+            MasterVolume = safeVol;
+            WindowsAudioOutputService.TrySetEndpointVolume(
+                Settings.Current.KaraokeAudioEndpointId, safeVol, unmuteIfPositive: false);
+        }
+        else if (WindowsAudioOutputService.TryGetEndpointVolume(
+            Settings.Current.KaraokeAudioEndpointId, out var systemVol, out _))
+        {
+            MasterVolume = systemVol;
+        }
+        else
+        {
+            MasterVolume = Settings.Current.MasterVolume;
+        }
         AudioBusVolume = Settings.Current.AudioBusVolume;
         VideoBusVolume = Settings.Current.VideoBusVolume;
         KaraokeBusVolume = Settings.Current.KaraokeBusVolume;
         ApplyBusVolumes();
+        ApplyKeepAwakeSetting(Settings.Current.KeepAwakeDuringShow);
+        _videoPlayer.ApplyStagePreferences(
+            Settings.Current.EventBackdropStretchMode,
+            Settings.Current.EventMarqueeSpeed,
+            Settings.Current.EventMarqueeSize);
 
         // Re-pick screen after settings loaded (LoadVideoScreens ran early with defaults)
         LoadVideoScreens();
@@ -511,7 +687,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             await Settings.SaveAsync();
         }
         KaraokeAutoNextEnabled = Settings.Current.KaraokeAutoNextEnabled;
-        RebuildKaraokeUrls();
+        _lastAppliedEmbeddedPort = Math.Clamp(Settings.Current.EmbeddedKaraokePort, 1024, 65535);
+        _lastAppliedAllowLan = Settings.Current.AllowLanRemoteAccess;
+        OnPropertyChanged(nameof(IsEmbeddedServerRunning));
+        OnPropertyChanged(nameof(EmbeddedServerPort));
+        OnPropertyChanged(nameof(AllowLanRemoteAccess));
+        OnPropertyChanged(nameof(EmbeddedServerBadgeText));
+        RebuildKaraokeUrls(commitToHub: true);
 
         // Test 1 màn: auto ON nếu chỉ 1 monitor hoặc đã lưu setting
         IsKaraokeSingleScreenTest = Settings.Current.KaraokeSingleScreenTest || VideoScreens.Count <= 1;
@@ -523,9 +705,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ValidateAllMedia();
 
         var screens = VideoScreens.Count;
+        var apiNote = _localServer.IsRunning ? $"API cục bộ :{_localServer.Port}" : "Remote API";
         StatusMessage = screens >= 2
-            ? $"Sẵn sàng · chọn cue → Space để GO · Output → {SelectedVideoScreen?.ShortName ?? "?"} · Esc = dừng tab"
-            : "Sẵn sàng · chọn cue → Space để GO · Karaoke đang ở chế độ test 1 màn · Esc = dừng tab";
+            ? $"Sẵn sàng · {apiNote} · Màn chiếu: {SelectedVideoScreen?.ShortName ?? "M2"}"
+            : $"Sẵn sàng · {apiNote} · Chế độ 1 màn hình";
         if (MissingMediaCount > 0)
             StatusMessage += $" · ⚠ {MissingMediaCount} file thiếu";
         RefreshOutputStatus();
@@ -1406,14 +1589,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = Settings.SaveDebouncedAsync();
     }
 
-    private void RebuildKaraokeUrls()
+    private void RebuildKaraokeUrls(bool commitToHub = false)
     {
-        var baseRemote = string.IsNullOrWhiteSpace(Settings.Current.KaraokeRemoteBaseUrl)
-            ? "https://huy.sale/remote?session="
-            : Settings.Current.KaraokeRemoteBaseUrl;
-        var playerBase = string.IsNullOrWhiteSpace(Settings.Current.KaraokePlayerUrl)
-            ? "https://huy.sale/player"
-            : Settings.Current.KaraokePlayerUrl.Trim();
+        bool useLocal = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning;
+        var baseRemote = useLocal
+            ? $"{_localServer.LocalBaseUrl}/remote?session="
+            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokeRemoteBaseUrl)
+                ? "https://huy.sale/remote?session="
+                : Settings.Current.KaraokeRemoteBaseUrl);
+        var playerBase = useLocal
+            ? $"{_localServer.LocalBaseUrl}/player"
+            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokePlayerUrl)
+                ? "https://huy.sale/player"
+                : Settings.Current.KaraokePlayerUrl.Trim());
 
         var session = (KaraokeSessionId ?? string.Empty).Trim();
         // Cho phép dán full URL remote — tách session
@@ -1467,6 +1655,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             KaraokePlayerUrl = AppendOrReplaceQuery(KaraokePlayerUrl, "pwd", pwd);
         }
+
+        // Always build a clean guest share URL (never leak operator flags ?op=1&ui=pc to guest phones)
+        if (useLocal && !string.IsNullOrEmpty(session))
+        {
+            if (commitToHub)
+                _localServer.EnsureSessionRegistered(session, pwd);
+            var lanHost = string.IsNullOrWhiteSpace(_localServer.LanBaseUrl)
+                ? _localServer.LocalBaseUrl
+                : _localServer.LanBaseUrl;
+            var shareUrl = AppendOrReplaceQuery($"{lanHost}/remote", "session", session);
+            if (!string.IsNullOrEmpty(pwd))
+                shareUrl = AppendOrReplaceQuery(shareUrl, "pwd", pwd);
+            KaraokeShareUrl = shareUrl;
+            ConnectedRemoteCount = _localServer.GetRemoteClientCount(session);
+        }
+        else
+        {
+            var guestUrl = AppendOrReplaceQuery(remoteBase, "session", session);
+            if (!string.IsNullOrEmpty(pwd))
+                guestUrl = AppendOrReplaceQuery(guestUrl, "pwd", pwd);
+            KaraokeShareUrl = guestUrl;
+            ConnectedRemoteCount = 0;
+        }
     }
 
     /// <summary>
@@ -1476,7 +1687,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public void PrepareKaraokeSessionSilent()
     {
         EnsureKaraokeSessionId();
-        RebuildKaraokeUrls();
+        RebuildKaraokeUrls(commitToHub: true);
         Settings.Current.KaraokeSessionId = KaraokeSessionId?.Trim() ?? string.Empty;
         _ = Settings.SaveAsync();
         RefreshKaraokeStatusUi();
@@ -1489,6 +1700,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public void SetKaraokeOutputOn(bool on)
     {
         IsKaraokeOutputOn = on;
+        OnPropertyChanged(nameof(CanTurnOffExternalOutput));
         if (!on)
             IsMixerKaraokeProgram = false;
         if (!on)
@@ -1525,6 +1737,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             KaraokeMasterReady = true;
             if (!string.IsNullOrWhiteSpace(title))
                 KaraokeNowTitle = title.Trim();
+            else if (KaraokeNowTitle.StartsWith("⏸", StringComparison.Ordinal))
+                KaraokeNowTitle = KaraokeNowTitle.TrimStart('⏸', ' ');
         }
         else if (a.Equals("paused", StringComparison.OrdinalIgnoreCase) ||
                  a.Equals("pause", StringComparison.OrdinalIgnoreCase))
@@ -1544,23 +1758,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         RefreshKaraokeStatusUi();
-        StatusMessage = KaraokeStatusText;
     }
 
     public void RefreshKaraokeStatusUi()
     {
         var session = string.IsNullOrWhiteSpace(KaraokeSessionId) ? "—" : KaraokeSessionId.Trim();
-        var output = IsKaraokeOutputOn ? "OUTPUT ON" : "OUTPUT OFF";
+        var output = IsKaraokeOutputOn ? "PROGRAM LIVE" : "PROGRAM OFF";
         var master = !IsKaraokeOutputOn
-            ? "master —"
-            : (KaraokeMasterReady ? "master ready" : "master…");
-        var now = string.IsNullOrWhiteSpace(KaraokeNowTitle) ? "—" : KaraokeNowTitle;
-        var test = IsKaraokeSingleScreenTest ? " · Test1màn" : "";
+            ? "chưa mở"
+            : (KaraokeMasterReady ? "player sẵn sàng" : "đang tải…");
         var autoNext = KaraokeAutoNextEnabled ? "AUTO ON" : "AUTO OFF";
-        KaraokeStatusText = $"Session {session} · {output} · {master} · {autoNext}{test} · NOW: {now}";
+        var apiTag = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning
+            ? $"API:{_localServer.Port}"
+            : "RemoteAPI";
+        KaraokeStatusText = $"Phòng {session} · {output} ({master}) · {autoNext} · {apiTag}";
         KaraokeOnOffLabel = IsKaraokeOutputOn ? "KARAOKE OFF" : "KARAOKE ON";
         KaraokeOnOffIsDanger = IsKaraokeOutputOn;
         KaraokeAutoNextLabel = KaraokeAutoNextEnabled ? "AUTO: ON" : "AUTO: OFF";
+        OnPropertyChanged(nameof(CanTurnOffExternalOutput));
         RefreshKaraokeSingleScreenTestLabel();
     }
 
@@ -1695,7 +1910,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (RejectKaraokeSourceChangeWhileFrozen()) return;
 
         EnsureKaraokeSessionId();
-        RebuildKaraokeUrls();
+        RebuildKaraokeUrls(commitToHub: true);
         Settings.Current.KaraokeSessionId = KaraokeSessionId?.Trim() ?? string.Empty;
         Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword?.Trim() ?? string.Empty;
         _ = Settings.SaveAsync();
@@ -1719,7 +1934,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
         KaraokeMasterReady = false;
         KaraokeNowTitle = "—";
-        RebuildKaraokeUrls();
+        RebuildKaraokeUrls(commitToHub: true);
         Settings.Current.KaraokeSessionId = KaraokeSessionId;
         Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword;
         _ = Settings.SaveAsync();
@@ -1741,7 +1956,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
         KaraokeMasterReady = false;
         KaraokeNowTitle = "—";
-        RebuildKaraokeUrls();
+        RebuildKaraokeUrls(commitToHub: true);
         Settings.Current.KaraokeSessionId = KaraokeSessionId;
         Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword;
         _ = Settings.SaveAsync();
@@ -1988,16 +2203,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var playlist = SelectedPlaylist;
         if (playlist is null || playlist.IsKaraoke)
         {
-            // Global: tìm bất kỳ cue đang phát
-            var any = Playlists.SelectMany(p => p.Cues).FirstOrDefault(c => c.IsPlaying || c.IsPaused);
+            CueCardViewModel? any = null;
+            foreach (var p in Playlists)
+            {
+                if (p.Cues.Count == 0) continue;
+                foreach (var c in p.Cues)
+                {
+                    if (c.IsPlaying || c.IsPaused)
+                    {
+                        any = c;
+                        break;
+                    }
+                }
+                if (any is not null) break;
+            }
             if (any is null)
             {
-                NowTitle = "—";
-                NowRemaining = "0:00";
-                NextTitle = "—";
-                NowNotes = string.Empty;
-                NowIsUrgent = false;
-                NowIsPlaying = false;
+                if (NowTitle != "—") NowTitle = "—";
+                if (NowRemaining != "0:00") NowRemaining = "0:00";
+                if (NextTitle != "—") NextTitle = "—";
+                if (NowNotes.Length != 0) NowNotes = string.Empty;
+                if (NowIsUrgent) NowIsUrgent = false;
+                if (NowIsPlaying) NowIsPlaying = false;
                 return;
             }
             ApplyNowNextFromCue(any, FindNextPlayableCue(any));
@@ -2501,7 +2728,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // MainWindow closes karaoke secondary output on this event
             KaraokeOutputStopRequested?.Invoke(this, EventArgs.Empty);
-            StatusMessage = "Karaoke output OFF (Esc)";
+            StatusMessage = "Đã dừng bài Karaoke hiện tại · phiên vẫn luôn mở";
             RefreshOutputStatus();
             return;
         }
@@ -2704,7 +2931,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (GuardIfLocked("đổi tên playlist")) return;
         if (pvm is null) return;
-        var dlg = new ShowCuePlayer.Controls.Dialogs.InputDialog("Rename Playlist", "Enter new name:", pvm.Name);
+        var dlg = new ShowCuePlayer.Controls.Dialogs.InputDialog("Rename Playlist", "Enter new name:", pvm.Name)
+        {
+            Owner = Application.Current?.MainWindow
+        };
         if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.Result))
         {
             pvm.Name = dlg.Result;
@@ -2716,8 +2946,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void OpenSettings()
     {
         if (GuardIfLocked("mở settings")) return;
-        var win = new Views.SettingsView(_services.GetRequiredService<SettingsViewModel>());
-        win.ShowDialog();
+        var win = new Views.SettingsView(_services.GetRequiredService<SettingsViewModel>())
+        {
+            Owner = Application.Current?.MainWindow
+        };
+        _hotkeys.IsSuspended = true;
+        try
+        {
+            win.ShowDialog();
+        }
+        finally
+        {
+            _hotkeys.IsSuspended = false;
+        }
     }
 
     // ─── Public helpers called from code-behind ───────────────────
@@ -2924,8 +3165,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void ApplyBusVolumes()
     {
-        // Karaoke-only: audio is owned by the Program WebView, not the legacy BASS engine.
-        _videoPlayer.SetMasterVolume(Math.Clamp(MasterVolume * VideoBusVolume, 0, 1));
+        // Thanh ÂM LƯỢNG điều khiển trực tiếp âm lượng máy tính (Windows Core Audio),
+        // nên không nhân thêm MasterVolume lần 2 để tránh bị giảm âm lượng kép.
+        _videoPlayer.SetMasterVolume(Math.Clamp(VideoBusVolume, 0, 1));
     }
 
     // ─── Device ───────────────────────────────────────────────────
@@ -3499,6 +3741,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return null;
     }
 
+    private void ApplyKeepAwakeSetting(bool enabled)
+    {
+        if (enabled && !_keepAwakeHeld)
+        {
+            SleepPreventer.SetActive(true);
+            _keepAwakeHeld = true;
+        }
+        else if (!enabled && _keepAwakeHeld)
+        {
+            SleepPreventer.SetActive(false);
+            _keepAwakeHeld = false;
+        }
+    }
+
     // ─── Dispose ─────────────────────────────────────────────────
 
     public void Dispose()
@@ -3506,10 +3762,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Interlocked.Exchange(ref _importCts, null)?.Cancel();
         _autoSaveTimer.Stop();
         _nowNextTimer.Stop();
+        ApplyKeepAwakeSetting(false);
         if (IsLiveMode)
             SleepPreventer.SetActive(false);
         _hotkeys.HotkeyPressed -= OnHotkeyPressed;
         _videoPlayer.OutputStateChanged -= OnVideoOutputStateChanged;
+        _localServer.RemoteClientsChanged -= OnLocalServerRemoteClientsChanged;
         Settings.SettingsChanged -= OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         foreach (var p in Playlists)

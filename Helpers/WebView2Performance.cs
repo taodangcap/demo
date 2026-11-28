@@ -12,6 +12,7 @@ namespace ShowCuePlayer.Helpers;
 public static class WebView2Performance
 {
     private static CoreWebView2Environment? _outputEnv;
+    private static string? _activeUserDataFolder;
     private static readonly SemaphoreSlim EnvLock = new(1, 1);
     private static readonly ConditionalWeakTable<CoreWebView2, object> ConfiguredCores = new();
 
@@ -52,6 +53,7 @@ public static class WebView2Performance
                     browserExecutableFolder: null,
                     userDataFolder: primaryUserData,
                     options: options).ConfigureAwait(true);
+                _activeUserDataFolder = primaryUserData;
             }
             catch (Exception)
             {
@@ -62,6 +64,7 @@ public static class WebView2Performance
                     browserExecutableFolder: null,
                     userDataFolder: fallbackUserData,
                     options: options).ConfigureAwait(true);
+                _activeUserDataFolder = fallbackUserData;
             }
 
             return _outputEnv;
@@ -115,6 +118,10 @@ public static class WebView2Performance
     {
         try
         {
+            var uri = e.Request.Uri ?? string.Empty;
+            // Only supply YouTube referer for direct media streams when stripped; do not mismatch embed iframe origin.
+            if (!uri.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase))
+                return;
             var headers = e.Request.Headers;
             if (!headers.Contains("Referer") || string.IsNullOrWhiteSpace(headers.GetHeader("Referer")))
             {
@@ -153,5 +160,56 @@ public static class WebView2Performance
                 : CoreWebView2MemoryUsageTargetLevel.Normal;
         }
         catch { /* older WebView2 runtime fallback */ }
+    }
+
+    /// <summary>
+    /// Xóa bộ nhớ đệm (HTTP cache, GPU cache, Code cache) của WebView2 mà không xóa dữ liệu cài đặt app.
+    /// </summary>
+    public static async Task<string> ClearCacheAsync(CoreWebView2? activeCore = null)
+    {
+        if (activeCore is not null)
+        {
+            try
+            {
+                await activeCore.Profile.ClearBrowsingDataAsync(
+                    CoreWebView2BrowsingDataKinds.DiskCache |
+                    CoreWebView2BrowsingDataKinds.CacheStorage |
+                    CoreWebView2BrowsingDataKinds.ServiceWorkers);
+                return "Đã dọn sạch bộ nhớ đệm WebView2 (Disk Cache & Cache Storage).";
+            }
+            catch { /* fallback to folder cleanup */ }
+        }
+
+        string rootUserData = !string.IsNullOrWhiteSpace(_activeUserDataFolder)
+            ? _activeUserDataFolder
+            : Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ShowCuePlayer",
+                "WebView2-Output");
+        string baseFolder = Path.Combine(rootUserData, "EBWebView", "Default");
+
+        var cacheDirs = new[] { "Cache", "Code Cache", "GPUCache", "Service Worker" };
+        int removedFiles = 0;
+        await Task.Run(() =>
+        {
+            foreach (var sub in cacheDirs)
+            {
+                var full = Path.Combine(baseFolder, sub);
+                if (!Directory.Exists(full)) continue;
+                foreach (var file in Directory.EnumerateFiles(full, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        File.Delete(file);
+                        removedFiles++;
+                    }
+                    catch { /* locked by active renderer */ }
+                }
+            }
+        });
+
+        return removedFiles > 0
+            ? $"Đã dọn {removedFiles} tệp cache WebView2."
+            : "Bộ nhớ đệm đang được dùng hoặc đã sạch (bấm Tải lại hoặc mở lại app để hoàn tất).";
     }
 }

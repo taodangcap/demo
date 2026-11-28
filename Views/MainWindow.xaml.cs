@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, Models.KaraokeSoundEffect> _soundEffectPlaybackModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _loadingSoundEffects = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<Guid> _registeredSoundEffectHotkeys = new();
+    private readonly ObservableCollection<Models.KaraokeSoundEffect> _soundEffectsView = new();
+    private static readonly SolidColorBrush SoundEffectLoopActiveBrush = CreateFrozenBrush(11, 104, 69);
+    private static readonly SolidColorBrush MuteActiveDangerBrush = CreateFrozenBrush(0xB5, 0x2B, 0x35);
     private readonly System.Windows.Threading.DispatcherTimer _soundEffectTimer;
     private readonly IGitHubUpdateService _updateService;
     private CancellationTokenSource? _updateCts;
@@ -44,6 +47,25 @@ public partial class MainWindow : Window
     private bool _karaokeMuted;
     private bool _loadingKaraokeAudioOutputs;
     private long _karaokeOutputVersion;
+    private string? _lastNavigatedRemoteUrl;
+    private bool _operatorProcessFailureHooked;
+    private bool _isClosing;
+    private int _lastAppliedBassDeviceIndex = -1;
+    private CancellationTokenSource? _mcTalkoverCts;
+    private double _mcDuckMultiplier = 1.0;
+    public Microsoft.Web.WebView2.Core.CoreWebView2? OperatorControlWebViewCore
+        => KaraokeOnlyControlWebView?.CoreWebView2;
+
+    private readonly Services.WindowsSystemVolumeMonitor _systemVolumeMonitor = new();
+    private bool _syncingSystemVolumeFromOs;
+    private bool _systemVolumeReady;
+
+    private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
 
     /// <summary>
     /// WindowStyle=None + WindowState.Maximized sẽ đè cả taskbar (kể cả taskbar dọc).
@@ -71,12 +93,13 @@ public partial class MainWindow : Window
 
         PreviewKeyDown += OnPreviewKeyDown;
         SizeChanged += MainWindow_SizeChanged;
+        StateChanged += MainWindow_StateChanged;
+        SoundEffectsItemsControl.ItemsSource = _soundEffectsView;
         _soundEffectTimer = new System.Windows.Threading.DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(200)
         };
         _soundEffectTimer.Tick += (_, _) => UpdateSoundEffectTransport();
-        _soundEffectTimer.Start();
 
         if (ViewModel != null)
         {
@@ -127,9 +150,33 @@ public partial class MainWindow : Window
 
         if (e.PropertyName == nameof(MainViewModel.MasterVolume))
         {
-            var volume = ViewModel?.MasterVolume ?? 1;
-            ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeVolume(volume);
-            ApplyAllSoundEffectVolumes();
+            if (_systemVolumeReady && !_syncingSystemVolumeFromOs && ViewModel is not null)
+            {
+                if (_systemVolumeMonitor.SetVolume(ViewModel.MasterVolume, unmuteIfPositive: true))
+                {
+                    if (_karaokeMuted != _systemVolumeMonitor.IsMuted)
+                    {
+                        _karaokeMuted = _systemVolumeMonitor.IsMuted;
+                        UpdateMuteButtonVisual(_karaokeMuted);
+                    }
+                }
+            }
+            ApplyEffectiveMasterVolumes();
+        }
+    }
+
+    private void MainWindow_StateChanged(object? sender, EventArgs e)
+    {
+        // WindowStyle=None: system Maximized (e.g. Win+Up or Aero Snap) covers the taskbar.
+        // Convert cleanly into work-area maximized bounds.
+        if (WindowState == WindowState.Maximized)
+        {
+            if (!_isWorkAreaMaximized)
+                _restoreBounds = new Rect(Left, Top, Width, Height);
+            WindowState = WindowState.Normal;
+            FitToWorkingArea();
+            _isWorkAreaMaximized = true;
+            UpdateKaraokeProgramAspectRatio();
         }
     }
 
@@ -148,7 +195,7 @@ public partial class MainWindow : Window
         if (KaraokeOnlyProgramFrame.ActualWidth <= 0)
             return;
 
-        var targetHeight = KaraokeOnlyProgramFrame.ActualWidth * 9.0 / 16.0;
+        var targetHeight = Math.Min(KaraokeOnlyProgramFrame.ActualWidth * 9.0 / 16.0, 152.0);
         if (double.IsNaN(KaraokeOnlyProgramFrame.Height)
             || Math.Abs(KaraokeOnlyProgramFrame.Height - targetHeight) > 0.5)
             KaraokeOnlyProgramFrame.Height = targetHeight;
@@ -160,35 +207,75 @@ public partial class MainWindow : Window
         {
             ClampToWorkingArea();
             UpdateKaraokeProgramAspectRatio();
-            if (ViewModel is not null)
-                await ViewModel.InitializationTask;
-            LoadKaraokeAudioOutputs(applySavedSelection: true);
 
+            var initTask = ViewModel?.InitializationTask ?? Task.CompletedTask;
+            Task? webViewTask = null;
             try
             {
-                await Helpers.WebView2Performance.EnsureOptimizedAsync(KaraokeOnlyControlWebView);
-                // The operator/queue WebView is control-only. All audible Karaoke audio
-                // must come exclusively from the Program WebView on the selected output.
-                if (KaraokeOnlyControlWebView.CoreWebView2 is { } operatorCore)
-                {
-                    Helpers.WebView2Performance.ApplyOutputSettings(operatorCore);
-                    operatorCore.IsMuted = true;
-                }
-                await HookWebViewEscBridgeAsync(KaraokeOnlyControlWebView);
-                await ApplyKaraokeUrlsToWebViewsAsync(navigateRemote: true, navigatePlayer: false);
+                webViewTask = Helpers.WebView2Performance.EnsureOptimizedAsync(KaraokeOnlyControlWebView);
+                await Task.WhenAll(initTask, webViewTask);
             }
             catch (Exception ex)
             {
+                await initTask;
                 if (ViewModel is not null)
                     ViewModel.StatusMessage = $"Không thể khởi tạo WebView2: {ex.Message}";
             }
 
+            LoadKaraokeAudioOutputs(applySavedSelection: true);
+            _systemVolumeMonitor.VolumeChanged -= OnSystemVolumeChanged;
+            _systemVolumeMonitor.VolumeChanged += OnSystemVolumeChanged;
+            AttachSystemVolumeMonitor(
+                KaraokeAudioOutputCombo.SelectedValue as string,
+                applySafeStartup: ViewModel?.Settings.Current.UseSafeStartupVolume == true);
             SyncSoundEffectHotkeys();
             RefreshSoundEffectsBoard();
             _ = CheckForUpdatesAsync(interactive: false);
 
             _ = Dispatcher.BeginInvoke(new Action(UpdateKaraokeProgramAspectRatio),
                 System.Windows.Threading.DispatcherPriority.Loaded);
+
+            if (KaraokeOnlyControlWebView.CoreWebView2 is { } operatorCore)
+            {
+                Helpers.WebView2Performance.ApplyOutputSettings(operatorCore);
+                operatorCore.IsMuted = true;
+                if (!_operatorProcessFailureHooked)
+                {
+                    operatorCore.ProcessFailed += OnOperatorWebViewProcessFailed;
+                    _operatorProcessFailureHooked = true;
+                }
+                await HookWebViewEscBridgeAsync(KaraokeOnlyControlWebView);
+
+                // Hệ thống Karaoke luôn mở sẵn ngay khi khởi động app (không cần bấm ON/OFF)
+                if (ViewModel is not null && !ViewModel.IsKaraokeOutputOn)
+                {
+                    ViewModel.PrepareKaraokeSessionSilent();
+                    NavigateRemoteNow(ViewModel.KaraokeRemoteUrl, forceReload: true);
+                    ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                    if (await OpenKaraokeOutputAsync(skipRemoteNavigate: true))
+                    {
+                        ViewModel.ProgramOutputModeText = "PROGRAM · LIVE";
+                        if (ViewModel.Settings.Current.AutoFullscreenSecondaryOnStartup && ViewModel.VideoScreens.Count > 1)
+                        {
+                            var hostScreen = System.Windows.Forms.Screen.FromHandle(
+                                new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle());
+                            var secondary = ViewModel.SelectedVideoScreen is { Screen: not null } sel
+                                && !string.Equals(sel.DeviceName, hostScreen.DeviceName, StringComparison.OrdinalIgnoreCase)
+                                    ? sel
+                                    : ResolveSmartSecondaryScreen();
+                            if (secondary?.Screen is not null &&
+                                !string.Equals(secondary.DeviceName, hostScreen.DeviceName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                await OpenProgramFullscreenAsync(secondary.Screen, secondary, secondary.DisplayName);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    await ApplyKaraokeUrlsToWebViewsAsync(navigateRemote: true, navigatePlayer: false, forceRemoteReload: true);
+                }
+            }
         }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
@@ -200,7 +287,11 @@ public partial class MainWindow : Window
     }
 
     private void OnKaraokeUrlsChanged(object? sender, EventArgs e)
-        => _ = ApplyKaraokeUrlsToWebViewsAsync(navigateRemote: true, navigatePlayer: true, delayRemoteMs: 600);
+        => _ = ApplyKaraokeUrlsToWebViewsAsync(
+            navigateRemote: true,
+            navigatePlayer: true,
+            delayRemoteMs: ViewModel?.IsEmbeddedServerRunning == true ? 0 : 300,
+            forceRemoteReload: true);
 
     private void OnKaraokeAutoNextChanged(object? sender, EventArgs e)
     {
@@ -230,7 +321,11 @@ public partial class MainWindow : Window
 
     private CancellationTokenSource? _karaokeRemoteNavCts;
 
-    private async Task ApplyKaraokeUrlsToWebViewsAsync(bool navigateRemote, bool navigatePlayer, int delayRemoteMs = 0)
+    private async Task ApplyKaraokeUrlsToWebViewsAsync(
+        bool navigateRemote,
+        bool navigatePlayer,
+        int delayRemoteMs = 0,
+        bool forceRemoteReload = false)
     {
         if (ViewModel is null) return;
         if (navigatePlayer && ViewModel.VideoPlayer.IsFrozen)
@@ -274,10 +369,11 @@ public partial class MainWindow : Window
                 }
             }
 
-            // 2) Remote sau (đợi master register) — cùng ?session=
+            // 2) Remote (ngay lập tức với server cục bộ; chỉ delay nhẹ khi dùng external host)
             if (navigateRemote &&
                 Uri.TryCreate(ViewModel.KaraokeRemoteUrl, UriKind.Absolute, out var remote))
             {
+                var remoteStr = remote.ToString();
                 if (delayRemoteMs > 0)
                 {
                     var prev = _karaokeRemoteNavCts;
@@ -285,40 +381,44 @@ public partial class MainWindow : Window
                     _karaokeRemoteNavCts = cts;
                     prev?.Cancel();
                     prev?.Dispose();
-                    var remoteStr = remote.ToString();
-                    _ = NavigateRemoteAfterDelayAsync(remoteStr, delayRemoteMs, cts.Token);
+                    _ = NavigateRemoteAfterDelayAsync(remoteStr, delayRemoteMs, forceRemoteReload, cts.Token);
                 }
                 else
                 {
-                    NavigateRemoteNow(remote.ToString());
+                    NavigateRemoteNow(remoteStr, forceRemoteReload);
                 }
             }
         }
         catch { /* preview only */ }
     }
 
-    private async Task NavigateRemoteAfterDelayAsync(string remoteUrl, int delayMs, CancellationToken ct)
+    private async Task NavigateRemoteAfterDelayAsync(string remoteUrl, int delayMs, bool forceReload, CancellationToken ct)
     {
         try
         {
             await Task.Delay(delayMs, ct);
             if (ct.IsCancellationRequested) return;
-            Dispatcher.Invoke(() => NavigateRemoteNow(remoteUrl));
+            Dispatcher.Invoke(() => NavigateRemoteNow(remoteUrl, forceReload));
         }
         catch (TaskCanceledException) { /* superseded */ }
         catch { /* ignore */ }
     }
 
-    private void NavigateRemoteNow(string remoteUrl)
+    private void NavigateRemoteNow(string remoteUrl, bool forceReload = false)
     {
         try
         {
             if (Uri.TryCreate(remoteUrl, UriKind.Absolute, out var remote))
             {
+                var target = remote.ToString();
+                if (!forceReload && string.Equals(_lastNavigatedRemoteUrl, target, StringComparison.Ordinal))
+                    return;
+
+                _lastNavigatedRemoteUrl = target;
                 if (KaraokeOnlyControlWebView.CoreWebView2 != null)
                 {
                     KaraokeOnlyControlWebView.CoreWebView2.IsMuted = true;
-                    KaraokeOnlyControlWebView.CoreWebView2.Navigate(remote.ToString());
+                    KaraokeOnlyControlWebView.CoreWebView2.Navigate(target);
                 }
                 else
                     KaraokeOnlyControlWebView.Source = remote;
@@ -353,7 +453,7 @@ public partial class MainWindow : Window
             (async function () {
               try {
                 if (window.self !== window.top) return;
-                if (!location.hostname.includes('huy.sale') && !location.hostname.includes('localhost')) return;
+                if (!location.hostname.includes('huy.sale')) return;
                 if (sessionStorage.getItem('__scpCacheResetV3')) return;
                 sessionStorage.setItem('__scpCacheResetV3', '1');
                 let changed = false;
@@ -382,14 +482,35 @@ public partial class MainWindow : Window
               if (window.__scpEscHook) return;
               window.__scpEscHook = true;
               window.addEventListener('keydown', function (e) {
-                if (e.key !== 'Escape') return;
                 const t = e.target;
                 const tag = t && t.tagName ? t.tagName.toUpperCase() : '';
-                if (tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable)) return;
-                if (document.querySelector('.swal2-container, [data-esc-trap="1"]')) return;
-                e.preventDefault();
-                e.stopPropagation();
-                try { chrome.webview.postMessage('ESC'); } catch (ex) {}
+                const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || (t && t.isContentEditable);
+                if (e.key === 'Escape') {
+                  if (isInput) return;
+                  if (document.querySelector('.swal2-container, [data-esc-trap="1"]')) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  try { chrome.webview.postMessage('ESC'); } catch (ex) {}
+                  return;
+                }
+                const isFn = /^F([1-9]|1[0-2])$/.test(e.key || '');
+                const hasMod = !!(e.ctrlKey || e.altKey);
+                if (isFn || (!isInput && hasMod && e.key && e.key.length === 1)) {
+                  try {
+                    chrome.webview.postMessage(JSON.stringify({
+                      type: 'hotkey',
+                      key: e.key,
+                      code: e.code || '',
+                      ctrl: !!e.ctrlKey,
+                      shift: !!e.shiftKey,
+                      alt: !!e.altKey
+                    }));
+                    if (isFn && (e.key === 'F9' || e.key === 'F10' || e.key === 'F11')) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  } catch (ex) {}
+                }
               }, true);
             })();
             """);
@@ -428,8 +549,61 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (TryParseWebViewHotkey(msg, out var webKey, out var webMods))
+        {
+            Dispatcher.BeginInvoke(() => TryHandleConfiguredHotkey(webKey, webMods));
+            return;
+        }
+
         if (ViewModel is null || string.IsNullOrEmpty(action)) return;
         Dispatcher.BeginInvoke(() => ViewModel.ApplyKaraokeBridgeState(action, title));
+    }
+
+    private static bool TryParseWebViewHotkey(string json, out Key key, out ModifierKeys mods)
+    {
+        key = Key.None;
+        mods = ModifierKeys.None;
+        if (string.IsNullOrWhiteSpace(json) || !json.TrimStart().StartsWith('{'))
+            return false;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("type", out var typeProp) ||
+                !string.Equals(typeProp.GetString(), "hotkey", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var keyStr = root.TryGetProperty("key", out var kp) ? kp.GetString() : null;
+            if (string.IsNullOrWhiteSpace(keyStr)) return false;
+
+            if (root.TryGetProperty("ctrl", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.True)
+                mods |= ModifierKeys.Control;
+            if (root.TryGetProperty("shift", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.True)
+                mods |= ModifierKeys.Shift;
+            if (root.TryGetProperty("alt", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.True)
+                mods |= ModifierKeys.Alt;
+
+            if (Enum.TryParse<Key>(keyStr, ignoreCase: true, out var parsed) && parsed != Key.None)
+            {
+                key = parsed;
+                return true;
+            }
+            if (keyStr.Length == 1 && char.IsLetter(keyStr[0]) &&
+                Enum.TryParse<Key>(char.ToUpperInvariant(keyStr[0]).ToString(), out var letterKey))
+            {
+                key = letterKey;
+                return true;
+            }
+            if (keyStr.Length == 1 && char.IsDigit(keyStr[0]) &&
+                Enum.TryParse<Key>($"D{keyStr[0]}", out var digitKey))
+            {
+                key = digitKey;
+                return true;
+            }
+        }
+        catch { /* ignore malformed bridge payload */ }
+        return false;
     }
 
     private static (string? Action, string? Title) ParseKaraokeBridgeJson(string json)
@@ -463,20 +637,40 @@ public partial class MainWindow : Window
 
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
+        _isClosing = true;
         _updateCts?.Cancel();
         _updateCts?.Dispose();
         _updateCts = null;
         _karaokeRemoteNavCts?.Cancel();
         _karaokeRemoteNavCts?.Dispose();
         _karaokeRemoteNavCts = null;
+        _mcTalkoverCts?.Cancel();
+        _mcTalkoverCts?.Dispose();
+        _mcTalkoverCts = null;
+        _systemVolumeMonitor.VolumeChanged -= OnSystemVolumeChanged;
+        _systemVolumeMonitor.Dispose();
         StopKaraokeOnlyProgramPreview();
         StopAllSoundEffects(refresh: false);
         _soundEffectTimer.Stop();
         _windowMirror.Dispose();
         _karaokeSecondaryWindow?.Close();
         _karaokeSecondaryWindow = null;
+        try { ViewModel?.VideoPlayer.SetOutputEnabled(false); } catch { /* ignore */ }
+        try
+        {
+            if (KaraokeOnlyControlWebView.CoreWebView2 is { } operatorCore)
+            {
+                operatorCore.ProcessFailed -= OnOperatorWebViewProcessFailed;
+                operatorCore.WebMessageReceived -= OnKaraokeWebViewMessage;
+            }
+        }
+        catch { /* ignore */ }
         KaraokeOnlyControlWebView.Dispose();
-        _karaokeOutputGate.Dispose();
+        if (_karaokeOutputGate.Wait(0))
+        {
+            _karaokeOutputGate.Release();
+            _karaokeOutputGate.Dispose();
+        }
         if (ViewModel is not null)
         {
             foreach (var id in _registeredSoundEffectHotkeys)
@@ -506,7 +700,8 @@ public partial class MainWindow : Window
             window.KaraokeStateChanged += OnKaraokeStateChanged;
             window.KaraokeProgressChanged -= OnKaraokeProgressChanged;
             window.KaraokeProgressChanged += OnKaraokeProgressChanged;
-            window.SetKaraokeMuted(_karaokeMuted);
+            window.SetKaraokeVolume(GetEffectiveKaraokeVolume());
+            window.SetKaraokeMuted(ShouldMutePlayerInternally());
         }
         Dispatcher.Invoke(RefreshKaraokeOnlyProgramPreview);
     }
@@ -579,11 +774,12 @@ public partial class MainWindow : Window
             for (var attempt = 0; attempt < 10; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (attempt > 0)
+                    await Task.Delay(16 + attempt * 25, cancellationToken);
                 await Dispatcher.InvokeAsync(
                     () => { },
                     System.Windows.Threading.DispatcherPriority.Loaded,
                     cancellationToken);
-                await Task.Delay(40 + attempt * 35, cancellationToken);
 
                 if (!IsKaraokeOnlyProgramCaptureCurrent(output, captureSession))
                     return;
@@ -690,11 +886,34 @@ public partial class MainWindow : Window
 
     private void OnKaraokeProcessFailed(object? sender, string failureKind)
     {
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.BeginInvoke(async () =>
         {
+            if (_isClosing) return;
             CloseKaraokeSecondaryIfOpen();
             if (ViewModel is not null)
-                ViewModel.StatusMessage = $"⚠ Karaoke WebView lỗi ({failureKind}) · Output đã tắt an toàn";
+                ViewModel.StatusMessage = $"⚠ Karaoke WebView lỗi ({failureKind}) · đang tự khởi động lại…";
+            await Task.Delay(350);
+            if (_isClosing || ViewModel is null) return;
+            ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+            if (await OpenKaraokeOutputAsync(skipRemoteNavigate: true))
+                ViewModel.ProgramOutputModeText = "PROGRAM · LIVE";
+        });
+    }
+
+    private void OnOperatorWebViewProcessFailed(
+        object? sender,
+        Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedEventArgs e)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (ViewModel is null) return;
+            ViewModel.StatusMessage = $"⚠ Khung chọn bài gặp sự cố ({e.ProcessFailedKind}) · đang tự tải lại…";
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(ViewModel.KaraokeRemoteUrl))
+                    NavigateRemoteNow(ViewModel.KaraokeRemoteUrl, forceReload: true);
+            }
+            catch { /* ignore */ }
         });
     }
 
@@ -755,7 +974,7 @@ public partial class MainWindow : Window
         {
             ViewModel.StopAllCommand.Execute(null);
             StopAllSoundEffects();
-            CloseKaraokeSecondaryIfOpen();
+            StopCurrentKaraokePlayback();
             return true;
         }
         if (Hit(Models.HotkeyActions.StopTab))
@@ -768,7 +987,7 @@ public partial class MainWindow : Window
 
             ViewModel.StopSelectedTabCommand.Execute(null);
             if (ViewModel.SelectedPlaylist?.IsKaraoke == true)
-                CloseKaraokeSecondaryIfOpen();
+                StopCurrentKaraokePlayback();
             return true;
         }
         if (Hit(Models.HotkeyActions.SaveProject))
@@ -787,6 +1006,21 @@ public partial class MainWindow : Window
             return true;
         }
 
+        if (Hit(Models.HotkeyActions.EventMcTalkover))
+        {
+            _ = ToggleMcTalkoverAsync();
+            return true;
+        }
+        if (Hit(Models.HotkeyActions.EventBackdrop))
+        {
+            BtnEventBackdrop_Click(this, new RoutedEventArgs());
+            return true;
+        }
+        if (Hit(Models.HotkeyActions.EventBlackout))
+        {
+            BtnEventBlackout_Click(this, new RoutedEventArgs());
+            return true;
+        }
         if (Hit(Models.HotkeyActions.ToggleKaraokeOnOff))
         {
             BtnKaraokeToggleSecondary_Click(this, new RoutedEventArgs());
@@ -797,8 +1031,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Esc = tắt tab đang chọn; karaoke → đóng màn OUTPUT karaoke.
-    /// Shift+Esc = stop all.
+    /// Esc = dừng bài đang phát (vẫn giữ phiên Karaoke luôn mở).
+    /// Shift+Esc = dừng bài hát & toàn bộ hiệu ứng âm thanh.
     /// </summary>
     private void HandleEscapeKey(bool shiftStopAll)
     {
@@ -808,23 +1042,34 @@ public partial class MainWindow : Window
         {
             ViewModel.StopAllCommand.Execute(null);
             StopAllSoundEffects();
-            CloseKaraokeSecondaryIfOpen();
+            StopCurrentKaraokePlayback();
             return;
         }
 
         if (ViewModel.Settings?.Current?.StopAllOnEscape == false)
             return;
 
-        // 1) Logic VM (stop cues / disarm video)
         ViewModel.StopSelectedTabCommand.Execute(null);
-
-        // 2) Karaoke: luôn đóng secondary output (không phụ thuộc event)
         if (ViewModel.SelectedPlaylist?.IsKaraoke == true)
-            CloseKaraokeSecondaryIfOpen();
+            StopCurrentKaraokePlayback();
     }
 
     private void OnKaraokeOutputStopRequested(object? sender, EventArgs e)
-        => CloseKaraokeSecondaryIfOpen();
+        => StopCurrentKaraokePlayback();
+
+    private void StopCurrentKaraokePlayback()
+    {
+        if (ViewModel is null) return;
+        try
+        {
+            PostToKaraokePlayer("{\"type\":\"karaoke\",\"action\":\"stop\"}", masterOnly: true);
+        }
+        catch { /* ignore */ }
+        ResetKaraokeProgress();
+        ViewModel.KaraokeNowTitle = "Idle";
+        ViewModel.RefreshKaraokeStatusUi();
+        ViewModel.StatusMessage = "Đã dừng bài đang phát · hệ thống Karaoke vẫn luôn mở";
+    }
 
     private void CloseKaraokeSecondaryIfOpen()
     {
@@ -874,6 +1119,7 @@ public partial class MainWindow : Window
             _isWorkAreaMaximized = false;
             var mouse = e.GetPosition(this);
             var ratioX = Width > 0 ? mouse.X / Width : 0.5;
+            var wa = GetWorkingAreaDip();
             if (_restoreBounds.Width > 100 && _restoreBounds.Height > 100)
             {
                 Width = _restoreBounds.Width;
@@ -881,12 +1127,16 @@ public partial class MainWindow : Window
             }
             else
             {
-                Width = Math.Min(Width, SystemParameters.WorkArea.Width * 0.88);
-                Height = Math.Min(Height, SystemParameters.WorkArea.Height * 0.88);
+                Width = Math.Min(Width, wa.Width * 0.88);
+                Height = Math.Min(Height, wa.Height * 0.88);
             }
-            var screenPos = PointToScreen(mouse);
-            Left = screenPos.X - (Width * ratioX);
-            Top = Math.Max(SystemParameters.WorkArea.Top, screenPos.Y - 20);
+            var screenPosPx = PointToScreen(mouse);
+            var screenPosDip = screenPosPx;
+            var source = PresentationSource.FromVisual(this);
+            if (source?.CompositionTarget is not null)
+                screenPosDip = source.CompositionTarget.TransformFromDevice.Transform(screenPosPx);
+            Left = screenPosDip.X - (Width * ratioX);
+            Top = Math.Max(wa.Top, screenPosDip.Y - 20);
             ClampToWorkingArea();
         }
         try { DragMove(); }
@@ -967,25 +1217,22 @@ public partial class MainWindow : Window
 
         try
         {
-            if (ViewModel?.IsKaraokeOutputOn == true
+            var hasActivePlayback = ViewModel?.IsKaraokeOutputOn == true
                 || ViewModel?.VideoPlayer.IsOutputArmed == true
-                || _soundEffectHandles.Count > 0)
-            {
-                MessageBox.Show(this,
-                    "PROGRAM hoặc âm thanh đang chạy. Hãy tắt khung chiếu và dừng hiệu ứng trước khi cập nhật.",
-                    "Chưa thể cập nhật", MessageBoxButton.OK, MessageBoxImage.Warning);
-                return;
-            }
+                || _soundEffectHandles.Count > 0;
 
             var notes = string.IsNullOrWhiteSpace(update.Notes)
                 ? "Không có ghi chú phát hành."
                 : update.Notes.Trim();
             if (notes.Length > 800) notes = notes[..800] + "…";
             var sizeText = update.Size > 0 ? $"{update.Size / 1024d / 1024d:F1} MB" : "không rõ";
+            var liveNotice = hasActivePlayback
+                ? "\n⚠ Phiên Karaoke và hiệu ứng đang chạy sẽ tự động dừng sau khi tải xong.\n"
+                : string.Empty;
             var answer = MessageBox.Show(this,
                 $"Có bản 7zyx Media {update.Version}\n" +
                 $"Bản hiện tại: {_updateService.CurrentVersion}\n" +
-                $"Dung lượng: {sizeText}\n\n{notes}\n\n" +
+                $"Dung lượng: {sizeText}\n{liveNotice}\n{notes}\n\n" +
                 "Tải và cài đặt ngay? App sẽ đóng sau khi tải xong.",
                 "Cập nhật từ GitHub", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (answer != MessageBoxResult.Yes) return;
@@ -1001,6 +1248,7 @@ public partial class MainWindow : Window
             var installer = await _updateService.DownloadInstallerAsync(
                 update, progress, _updateCts.Token);
 
+            CloseKaraokeSecondaryIfOpen();
             if (ViewModel is not null)
             {
                 await ViewModel.Settings.SaveAsync();
@@ -1120,6 +1368,13 @@ public partial class MainWindow : Window
 
     // ─── Karaoke Logic (operator desk) ───────────────────────────────────
 
+    private void BtnKaraokeRefreshAll_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        ViewModel.ApplyKaraokeSessionCommand.Execute(null);
+        ViewModel.StatusMessage = "↻ Đã tải lại khung chọn bài và màn hình TV";
+    }
+
     private void BtnKaraokeApply_Click(object sender, RoutedEventArgs e)
     {
         ViewModel?.ApplyKaraokeSessionCommand.Execute(null);
@@ -1127,12 +1382,30 @@ public partial class MainWindow : Window
 
     private void BtnKaraokeDefaultSession_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel?.IsKaraokeOutputOn == true && !ConfirmResetActiveSession("chuyển về phiên mặc định"))
+            return;
         ViewModel?.UseDefaultKaraokeSessionCommand.Execute(null);
     }
 
     private void BtnKaraokeNewSession_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel?.IsKaraokeOutputOn == true && !ConfirmResetActiveSession("tạo phiên Karaoke mới"))
+            return;
         ViewModel?.NewKaraokeSessionCommand.Execute(null);
+    }
+
+    private bool ConfirmResetActiveSession(string actionLabel)
+    {
+        var lanNote = ViewModel?.AllowLanRemoteAccess == true
+            ? " Các điện thoại khách đang kết nối sẽ cần quét lại mã QR mới."
+            : string.Empty;
+        var answer = MessageBox.Show(this,
+            $"Phiên Karaoke ({ViewModel?.KaraokeSessionId}) đang hoạt động.\n" +
+            $"Bạn có chắc muốn {actionLabel}?{lanNote}",
+            "Xác nhận đổi phiên",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+        return answer == MessageBoxResult.Yes;
     }
 
     private void BtnKaraokeAutoNext_Click(object sender, RoutedEventArgs e)
@@ -1159,6 +1432,96 @@ public partial class MainWindow : Window
         ViewModel.StatusMessage = "Karaoke Control → PAUSE";
     }
 
+    private void BtnKaraokeStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.IsKaraokeOutputOn != true) return;
+        StopCurrentKaraokePlayback();
+    }
+
+    private async void BtnKaraokeReplay_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.IsKaraokeOutputOn != true) return;
+        if (ViewModel.VideoPlayer.IsFrozen)
+        {
+            ViewModel.StatusMessage = "OUTPUT FROZEN · hãy UNFREEZE trước khi phát lại Karaoke";
+            return;
+        }
+        try
+        {
+            var sent = await ViewModel.SendKaraokeHubCommandAsync("replay");
+            if (!sent)
+                PostToKaraokePlayer("{\"type\":\"karaoke\",\"action\":\"replay\"}", masterOnly: true);
+            ViewModel.StatusMessage = "Karaoke Control → HÁT LẠI TỪ ĐẦU";
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusMessage = $"Lỗi hát lại: {ex.Message}";
+        }
+    }
+
+    private async void BtnKaraokeNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel?.IsKaraokeOutputOn != true) return;
+        if (ViewModel.VideoPlayer.IsFrozen)
+        {
+            ViewModel.StatusMessage = "OUTPUT FROZEN · hãy UNFREEZE trước khi chuyển bài";
+            return;
+        }
+        try
+        {
+            var sent = await ViewModel.SendKaraokeHubCommandAsync("next");
+            if (!sent)
+                PostToKaraokePlayer("{\"type\":\"karaoke\",\"action\":\"next\"}", masterOnly: true);
+            ViewModel.StatusMessage = "Karaoke Control → QUA BÀI KẾ TIẾP";
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusMessage = $"Lỗi chuyển bài: {ex.Message}";
+        }
+    }
+
+    private void BtnKaraokeShareQr_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        ViewModel.PrepareKaraokeSessionSilent();
+        var shareUrl = string.IsNullOrWhiteSpace(ViewModel.KaraokeShareUrl)
+            ? ViewModel.KaraokeRemoteUrl
+            : ViewModel.KaraokeShareUrl;
+
+        var dialog = new Views.KaraokeShareWindow(
+            shareUrl,
+            ViewModel.KaraokeSessionId,
+            ViewModel.KaraokeSessionPassword,
+            ViewModel.IsEmbeddedServerRunning,
+            ViewModel.EmbeddedServerPort,
+            allowLanAccess: !ViewModel.IsEmbeddedServerRunning || ViewModel.IsLanServerListening,
+            availableLanBaseUrls: ViewModel.AvailableLanBaseUrls,
+            onToggleLanAsync: async enableLan =>
+            {
+                await ViewModel.SetAllowLanRemoteAccessAsync(enableLan);
+                ViewModel.PrepareKaraokeSessionSilent();
+                return new Views.LanShareSnapshot(
+                    ViewModel.IsEmbeddedServerRunning,
+                    ViewModel.IsLanServerListening,
+                    ViewModel.EmbeddedServerPort,
+                    ViewModel.KaraokeShareUrl,
+                    ViewModel.AvailableLanBaseUrls);
+            })
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void BtnKaraokeReloadRemote_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        if (string.IsNullOrWhiteSpace(ViewModel.KaraokeRemoteUrl))
+            ViewModel.PrepareKaraokeSessionSilent();
+        NavigateRemoteNow(ViewModel.KaraokeRemoteUrl, forceReload: true);
+        ViewModel.StatusMessage = "Đã tải lại khung chọn bài (Web Operator)";
+    }
+
 
 
     private async Task<bool> NavigateKaraokePlayerFromVmAsync(
@@ -1176,8 +1539,8 @@ public partial class MainWindow : Window
         if (Uri.TryCreate(ViewModel.KaraokePlayerUrl, UriKind.Absolute, out var master))
         {
             ViewModel.CancelMixerTakeForExternalProgramChange();
-            outputWindow.SetKaraokeVolume(ViewModel.MasterVolume);
-            outputWindow.SetKaraokeMuted(_karaokeMuted);
+            outputWindow.SetKaraokeVolume(GetEffectiveKaraokeVolume());
+            outputWindow.SetKaraokeMuted(ShouldMutePlayerInternally());
             outputWindow.SetKaraokeAutoNext(ViewModel.KaraokeAutoNextEnabled);
             var patternToClear = ViewModel.VideoPlayer.ActiveTestPattern;
             var patternVersionToClear = ViewModel.VideoPlayer.TestPatternVersion;
@@ -1242,35 +1605,46 @@ public partial class MainWindow : Window
     {
         try
         {
-            // Nguồn sự thật = state UI: nếu đang ON (hoặc còn cửa sổ sống) → luôn TẮT.
-            // Tránh bug: đóng tab OUTPUT bằng X/taskbar → window chết nhưng UI vẫn ON,
-            // bấm "KARAOKE OFF" lại mở cửa sổ mới (vẫn ON).
-            ViewModel?.CancelMixerTakeForExternalProgramChange();
-            bool wantOff = ViewModel?.IsKaraokeOutputOn == true;
-            if (wantOff)
+            if (ViewModel is null) return;
+            ViewModel.CancelMixerTakeForExternalProgramChange();
+
+            // Karaoke luôn ở trạng thái mở: Ctrl+K chuyển nhanh giữa chiếu ra TV/màn phụ và thu về Preview.
+            if (!ViewModel.IsKaraokeOutputOn)
             {
-                CloseKaraokeSecondaryIfOpen();
+                ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                if (await OpenKaraokeOutputAsync())
+                    ViewModel.ProgramOutputModeText = "PROGRAM · LIVE";
                 return;
             }
-            // KARAOKE ON chỉ khởi động nguồn Program nội bộ. Cửa sổ M1/M2 là thao tác riêng.
-            ViewModel!.VideoPlayer.SetPreviewOnlyOutput();
-            if (await OpenKaraokeOutputAsync())
+
+            if (!ViewModel.VideoPlayer.IsPreviewOnlyOutput)
             {
-                ViewModel.ProgramOutputModeText = "PROGRAM · LIVE";
-                ViewModel.StatusMessage = "Karaoke ON · đang hiển thị trong PROGRAM";
+                BtnProgramOutputOff_Click(sender, e);
+                return;
             }
+
+            var target = ViewModel.SelectedVideoScreen ?? ResolveSmartSecondaryScreen();
+            if (target?.Screen is not null)
+                await OpenProgramFullscreenAsync(target.Screen, target, target.DisplayName);
+            else
+                await OpenProgramWindowedAsync();
         }
         catch (Exception ex)
         {
             if (ViewModel is not null)
-                ViewModel.StatusMessage = $"Lỗi bật/tắt Karaoke: {ex.Message}";
+                ViewModel.StatusMessage = $"Lỗi chuyển màn chiếu Karaoke: {ex.Message}";
         }
     }
 
-    private async Task<bool> OpenKaraokeOutputAsync()
+    private async Task<bool> OpenKaraokeOutputAsync(bool skipRemoteNavigate = false)
     {
-        if (ViewModel is null) return false;
+        if (_isClosing || ViewModel is null) return false;
         await _karaokeOutputGate.WaitAsync();
+        if (_isClosing)
+        {
+            try { _karaokeOutputGate.Release(); } catch (ObjectDisposedException) { }
+            return false;
+        }
 
         var outputVersion = Interlocked.Increment(ref _karaokeOutputVersion);
         try
@@ -1288,7 +1662,7 @@ public partial class MainWindow : Window
                 return false;
             }
 
-            // Session + URL, KHÔNG navigate remote trước player
+            // Session + URL (pre-registered on embedded server when active)
             ViewModel.PrepareKaraokeSessionSilent();
 
             // Karaoke is exclusive only with local video; audio and images keep their state.
@@ -1313,13 +1687,25 @@ public partial class MainWindow : Window
                 return false;
             }
 
-            // Remote được mở sau khi master đã đăng ký session.
-            if (Uri.TryCreate(ViewModel.KaraokeRemoteUrl, UriKind.Absolute, out var remote))
+            // Remote: bỏ qua reload thừa nếu đang trỏ đúng session trên API cục bộ
+            if (!skipRemoteNavigate &&
+                Uri.TryCreate(ViewModel.KaraokeRemoteUrl, UriKind.Absolute, out var remote))
             {
-                _karaokeRemoteNavCts?.Cancel();
-                var cts = new CancellationTokenSource();
-                _karaokeRemoteNavCts = cts;
-                _ = NavigateRemoteAfterDelayAsync(remote.ToString(), 800, cts.Token);
+                var remoteStr = remote.ToString();
+                if (!string.Equals(_lastNavigatedRemoteUrl, remoteStr, StringComparison.Ordinal))
+                {
+                    if (ViewModel.IsEmbeddedServerRunning)
+                    {
+                        NavigateRemoteNow(remoteStr, forceReload: false);
+                    }
+                    else
+                    {
+                        _karaokeRemoteNavCts?.Cancel();
+                        var cts = new CancellationTokenSource();
+                        _karaokeRemoteNavCts = cts;
+                        _ = NavigateRemoteAfterDelayAsync(remoteStr, 300, forceReload: false, cts.Token);
+                    }
+                }
             }
 
             if (outputVersion != Volatile.Read(ref _karaokeOutputVersion)) return false;
@@ -1333,7 +1719,16 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _karaokeOutputGate.Release();
+            try { _karaokeOutputGate.Release(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void BtnProgramMenu_Click(object sender, RoutedEventArgs e)
+    {
+        if (ProgramCardBorder.ContextMenu is { } menu)
+        {
+            menu.PlacementTarget = sender as UIElement ?? ProgramCardBorder;
+            menu.IsOpen = true;
         }
     }
 
@@ -1391,6 +1786,10 @@ public partial class MainWindow : Window
         menu.Items.Add(projectorMenu);
         menu.Items.Add(new Separator());
 
+        var backdropPickItem = new MenuItem { Header = "Chọn ảnh nền sự kiện (Backdrop)…" };
+        backdropPickItem.Click += async (_, _) => await ChooseEventBackdropImageAsync(activateAfterPick: true);
+        menu.Items.Add(backdropPickItem);
+
         var captureItem = new MenuItem
         {
             Header = "Chụp màn hình (Chương trình)",
@@ -1413,9 +1812,13 @@ public partial class MainWindow : Window
         if (ViewModel is null) return;
         ViewModel.VideoPlayer.SetPreviewOnlyOutput();
         if (!ViewModel.IsKaraokeOutputOn)
-            await OpenKaraokeOutputAsync();
+        {
+            if (!await OpenKaraokeOutputAsync()) return;
+        }
         else
+        {
             ViewModel.VideoPlayer.EnsureOutputArmed();
+        }
         if (ViewModel.IsVideoOutputEnabled)
             ViewModel.IsVideoOutputEnabled = false;
         ViewModel.VideoPlayer.SetPreviewOnlyOutput();
@@ -1443,14 +1846,19 @@ public partial class MainWindow : Window
                 ViewModel.SelectedVideoScreen = screenInfo;
 
             if (!ViewModel.IsKaraokeOutputOn)
-                await OpenKaraokeOutputAsync();
+            {
+                if (!await OpenKaraokeOutputAsync()) return;
+            }
             else
+            {
                 ViewModel.VideoPlayer.EnsureOutputArmed();
+            }
 
             // Bảo đảm cửa sổ đã tạo cũng nhận đúng màn hình sau khi WebView sẵn sàng.
             ViewModel.VideoPlayer.SetTargetScreen(screen, forceFullscreen: true);
             ViewModel.ProgramOutputModeText = $"{screenInfo?.ShortName ?? displayLabel} · FULLSCREEN";
-            ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {displayLabel} · FULLSCREEN";
+            ViewModel.RefreshKaraokeStatusUi();
+            ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {displayLabel} · FULLSCREEN (nhấn Esc hoặc ẨN MÀN TV để thu về preview)";
         }
         catch (Exception ex)
         {
@@ -1471,14 +1879,19 @@ public partial class MainWindow : Window
         }
 
         // Apply placement first to avoid a one-frame fullscreen jump during a live switch.
+        // Do NOT overwrite ViewModel.SelectedVideoScreen so the user's saved fullscreen projector (e.g. M2) stays intact.
         ViewModel.VideoPlayer.SetWindowedOutput(true, target.Screen);
-        ViewModel.SelectedVideoScreen = target;
         if (!ViewModel.IsKaraokeOutputOn)
-            await OpenKaraokeOutputAsync();
+        {
+            if (!await OpenKaraokeOutputAsync()) return;
+        }
         else
+        {
             ViewModel.VideoPlayer.EnsureOutputArmed();
+        }
         ViewModel.VideoPlayer.SetWindowedOutput(true, target.Screen);
         ViewModel.ProgramOutputModeText = $"{target.ShortName} · WINDOW";
+        ViewModel.RefreshKaraokeStatusUi();
         ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {target.DisplayName} · CỬA SỔ";
     }
 
@@ -1491,6 +1904,7 @@ public partial class MainWindow : Window
         if (!ViewModel.IsKaraokeOutputOn)
         {
             ViewModel.ProgramOutputModeText = "ĐÃ TẮT";
+            ViewModel.RefreshKaraokeStatusUi();
             ViewModel.StatusMessage = "Output đang tắt · chưa có phiên Karaoke đang chạy";
             return;
         }
@@ -1499,20 +1913,96 @@ public partial class MainWindow : Window
             ViewModel.IsVideoOutputEnabled = false;
         ViewModel.VideoPlayer.SetPreviewOnlyOutput();
         RefreshKaraokeOnlyProgramPreview();
-        ViewModel.ProgramOutputModeText = "OUTPUT OFF · LIVE";
-        ViewModel.StatusMessage = "Đã tắt Output ngoài · PROGRAM và phiên Karaoke vẫn được giữ nguyên";
+        ViewModel.ProgramOutputModeText = "PROGRAM · PREVIEW";
+        ViewModel.RefreshKaraokeStatusUi();
+        ViewModel.StatusMessage = "Đã ẩn màn hình chiếu ngoài · PROGRAM và phiên Karaoke vẫn đang chạy";
+    }
+
+    private bool ShouldMutePlayerInternally()
+        => !_systemVolumeMonitor.IsAttached && _karaokeMuted;
+
+    private void UpdateMuteButtonVisual(bool muted)
+    {
+        KaraokeMuteIcon.Text = muted ? "🔇" : "🔊";
+        KaraokeMuteButton.ToolTip = muted
+            ? "Bật lại âm thanh máy tính (Windows)"
+            : "Tắt tiếng máy tính (Windows)";
+        if (muted)
+            KaraokeMuteButton.Background = MuteActiveDangerBrush;
+        else
+            KaraokeMuteButton.ClearValue(Button.BackgroundProperty);
+    }
+
+    private void AttachSystemVolumeMonitor(string? endpointId, bool applySafeStartup)
+    {
+        _systemVolumeReady = true;
+        if (!_systemVolumeMonitor.TryAttach(endpointId, raiseInitialEvent: false))
+            return;
+
+        if (applySafeStartup && ViewModel is not null)
+        {
+            _systemVolumeMonitor.SetVolume(ViewModel.MasterVolume, unmuteIfPositive: false);
+        }
+
+        SyncSystemVolumeUi(_systemVolumeMonitor.CurrentVolume, _systemVolumeMonitor.IsMuted);
+    }
+
+    private void OnSystemVolumeChanged(double volume, bool isMuted)
+    {
+        if (_isClosing) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_isClosing) return;
+            SyncSystemVolumeUi(volume, isMuted);
+        });
+    }
+
+    private void SyncSystemVolumeUi(double volume, bool isMuted)
+    {
+        _syncingSystemVolumeFromOs = true;
+        try
+        {
+            var clamped = Math.Clamp(double.IsFinite(volume) ? volume : 1.0, 0.0, 1.0);
+            if (ViewModel is not null && Math.Abs(ViewModel.MasterVolume - clamped) > 0.004)
+                ViewModel.MasterVolume = clamped;
+
+            _karaokeMuted = isMuted;
+            UpdateMuteButtonVisual(isMuted);
+            // Reconcile WebView2 & Soundboard whenever OS endpoint attaches/updates
+            ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeMuted(ShouldMutePlayerInternally());
+            ApplyEffectiveMasterVolumes();
+        }
+        finally
+        {
+            _syncingSystemVolumeFromOs = false;
+        }
     }
 
     private void BtnKaraokeMute_Click(object sender, RoutedEventArgs e)
     {
-        _karaokeMuted = !_karaokeMuted;
-        KaraokeMuteIcon.Text = _karaokeMuted ? "🔇" : "🔊";
-        KaraokeMuteButton.ToolTip = _karaokeMuted ? "Bật lại âm thanh" : "Tắt tiếng";
+        var targetMuted = !_karaokeMuted;
+        if (_systemVolumeMonitor.SetMute(targetMuted))
+        {
+            _karaokeMuted = targetMuted;
+            UpdateMuteButtonVisual(_karaokeMuted);
+            ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeMuted(false);
+            if (ViewModel is { } vm)
+            {
+                ApplyAllSoundEffectVolumes();
+                vm.StatusMessage = _karaokeMuted
+                    ? "🔇 Đã tắt tiếng máy tính (Windows Muted)"
+                    : "🔊 Đã bật lại âm thanh máy tính";
+            }
+            return;
+        }
+
+        _karaokeMuted = targetMuted;
+        UpdateMuteButtonVisual(_karaokeMuted);
         ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeMuted(_karaokeMuted);
-        if (ViewModel is { } vm)
+        if (ViewModel is { } fallbackVm)
         {
             ApplyAllSoundEffectVolumes();
-            vm.StatusMessage = _karaokeMuted ? "PROGRAM đã tắt tiếng" : "PROGRAM đã bật lại âm thanh";
+            fallbackVm.StatusMessage = _karaokeMuted ? "PROGRAM đã tắt tiếng (MUTED)" : "PROGRAM đã bật lại âm thanh";
         }
     }
 
@@ -1567,7 +2057,10 @@ public partial class MainWindow : Window
     }
 
     private void RefreshKaraokeAudioOutputs_Click(object sender, RoutedEventArgs e)
-        => LoadKaraokeAudioOutputs(applySavedSelection: false);
+    {
+        LoadKaraokeAudioOutputs(applySavedSelection: false);
+        AttachSystemVolumeMonitor(KaraokeAudioOutputCombo.SelectedValue as string, applySafeStartup: false);
+    }
 
     private bool ApplyKaraokeAudioOutput(Models.AudioOutputEndpoint endpoint, bool save)
     {
@@ -1605,6 +2098,7 @@ public partial class MainWindow : Window
                 ViewModel.Settings.Current.KaraokeAudioEndpointId = endpoint.Id;
                 ViewModel.Settings.Current.KaraokeAudioEndpointName = endpoint.Name;
             }
+            AttachSystemVolumeMonitor(endpoint.Id, applySafeStartup: false);
             ViewModel.StatusMessage = bassDevice is null
                 ? $"AUDIO OUT → {endpoint.Name} · Karaoke đã chuyển, chưa ghép được Soundboard"
                 : $"AUDIO OUT → {endpoint.Name} · Karaoke + Soundboard";
@@ -1748,6 +2242,22 @@ public partial class MainWindow : Window
     {
         void RefreshAndReconcile()
         {
+            if (ViewModel is not null)
+            {
+                var currentDev = ViewModel.AudioEngine.CurrentDeviceIndex;
+                if (_lastAppliedBassDeviceIndex != currentDev && _soundEffectHandles.Count > 0)
+                {
+                    StopAllSoundEffects(refresh: false);
+                    _soundEffectAudioInitialized = currentDev != 0;
+                }
+                _lastAppliedBassDeviceIndex = currentDev;
+                if (ViewModel.IsMcTalkoverActive)
+                {
+                    _mcDuckMultiplier = Math.Clamp(ViewModel.Settings.Current.McTalkoverVolumePercent, 5, 50) / 100.0;
+                    ApplyEffectiveMasterVolumes();
+                }
+                PostToKaraokePlayer("{\"type\":\"stage\",\"action\":\"reloadIdleConfig\"}", masterOnly: true);
+            }
             var effects = ViewModel?.Settings.Current.KaraokeSoundEffects;
             foreach (var activeId in _soundEffectHandles.Keys.ToArray())
             {
@@ -1822,12 +2332,37 @@ public partial class MainWindow : Window
     {
         if (!IsInitialized || ViewModel is null) return;
         var effects = ViewModel.Settings.Current.KaraokeSoundEffects;
-        SoundEffectsItemsControl.ItemsSource = null;
-        SoundEffectsItemsControl.ItemsSource = effects.ToList();
+        bool sameOrder = _soundEffectsView.Count == effects.Count;
+        if (sameOrder)
+        {
+            for (int i = 0; i < effects.Count; i++)
+            {
+                if (!ReferenceEquals(_soundEffectsView[i], effects[i]))
+                {
+                    sameOrder = false;
+                    break;
+                }
+            }
+        }
+        if (!sameOrder)
+        {
+            _soundEffectsView.Clear();
+            foreach (var effect in effects)
+                _soundEffectsView.Add(effect);
+        }
         SoundEffectsEmptyText.Visibility = effects.Count == 0
             ? Visibility.Visible
             : Visibility.Collapsed;
         UpdateSoundEffectTransport();
+    }
+
+    private void SyncSoundEffectTimerState()
+    {
+        bool needTimer = _soundEffectHandles.Count > 0 && _selectedSoundEffect is not null;
+        if (needTimer && !_soundEffectTimer.IsEnabled)
+            _soundEffectTimer.Start();
+        else if (!needTimer && _soundEffectTimer.IsEnabled)
+            _soundEffectTimer.Stop();
     }
 
     private async void BtnAddSoundEffects_Click(object sender, RoutedEventArgs e)
@@ -2048,11 +2583,13 @@ public partial class MainWindow : Window
         if (effect is null)
         {
             SoundEffectTransportPanel.Visibility = Visibility.Collapsed;
+            SyncSoundEffectTimerState();
             return;
         }
 
         SoundEffectTransportPanel.Visibility = Visibility.Visible;
-        SoundEffectTransportTitle.Text = effect.Name;
+        if (!string.Equals(SoundEffectTransportTitle.Text, effect.Name, StringComparison.Ordinal))
+            SoundEffectTransportTitle.Text = effect.Name;
         var duration = effect.DurationSeconds;
         var position = 0d;
         if (ViewModel is not null && _soundEffectHandles.TryGetValue(effect.Id, out var handle))
@@ -2067,13 +2604,18 @@ public partial class MainWindow : Window
             SoundEffectSeekSlider.Maximum = Math.Max(1, duration);
             SoundEffectSeekSlider.Value = Math.Clamp(position, 0, SoundEffectSeekSlider.Maximum);
         }
-        SoundEffectTransportTime.Text = $"{FormatSoundEffectTime(position)} / {FormatSoundEffectTime(duration)}";
+        var timeText = $"{FormatSoundEffectTime(position)} / {FormatSoundEffectTime(duration)}";
+        if (!string.Equals(SoundEffectTransportTime.Text, timeText, StringComparison.Ordinal))
+            SoundEffectTransportTime.Text = timeText;
         _updatingSoundEffectVolumeUi = true;
         try
         {
             var effectVolume = double.IsFinite(effect.Volume) ? Math.Clamp(effect.Volume, 0, 1) : 1;
-            SoundEffectVolumeSlider.Value = effectVolume;
-            SoundEffectVolumeText.Text = $"{effectVolume:P0}";
+            if (Math.Abs(SoundEffectVolumeSlider.Value - effectVolume) > 0.0001)
+                SoundEffectVolumeSlider.Value = effectVolume;
+            var volText = $"{effectVolume:P0}";
+            if (!string.Equals(SoundEffectVolumeText.Text, volText, StringComparison.Ordinal))
+                SoundEffectVolumeText.Text = volText;
         }
         finally
         {
@@ -2082,9 +2624,15 @@ public partial class MainWindow : Window
         SoundEffectPlayPauseButton.Content = effect.IsPlaying ? "PAUSE" : "PLAY";
         SoundEffectLoopButton.Content = effect.Loop ? "LOOP: ON" : "LOOP: OFF";
         if (effect.Loop)
-            SoundEffectLoopButton.Background = new SolidColorBrush(Color.FromRgb(11, 104, 69));
+        {
+            if (!ReferenceEquals(SoundEffectLoopButton.Background, SoundEffectLoopActiveBrush))
+                SoundEffectLoopButton.Background = SoundEffectLoopActiveBrush;
+        }
         else
+        {
             SoundEffectLoopButton.ClearValue(Button.BackgroundProperty);
+        }
+        SyncSoundEffectTimerState();
     }
 
     private static string FormatSoundEffectTime(double seconds)
@@ -2096,11 +2644,249 @@ public partial class MainWindow : Window
             : $"{(int)time.TotalMinutes}:{time.Seconds:00}";
     }
 
+    private double GetEffectiveKaraokeVolume()
+        => _systemVolumeMonitor.IsAttached
+            ? Math.Clamp(_mcDuckMultiplier, 0, 1)
+            : Math.Clamp((ViewModel?.MasterVolume ?? 1.0) * _mcDuckMultiplier, 0, 1);
+
+    private void ApplyEffectiveMasterVolumes()
+    {
+        ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeVolume(GetEffectiveKaraokeVolume());
+        ApplyAllSoundEffectVolumes();
+    }
+
+    private async void BtnMcTalkover_Click(object sender, RoutedEventArgs e)
+        => await ToggleMcTalkoverAsync();
+
+    private async Task ToggleMcTalkoverAsync()
+    {
+        if (ViewModel is null || _isClosing) return;
+
+        var enabling = !ViewModel.IsMcTalkoverActive;
+        ViewModel.IsMcTalkoverActive = enabling;
+
+        var duckPercent = Math.Clamp(ViewModel.Settings.Current.McTalkoverVolumePercent, 5, 50);
+        var startMult = _mcDuckMultiplier;
+        var targetMult = enabling ? duckPercent / 100.0 : 1.0;
+        var baseFadeMs = Math.Clamp(ViewModel.Settings.Current.McTalkoverFadeMs, 150, 2000);
+        var durationMs = enabling ? baseFadeMs : Math.Min(2000, (int)Math.Round(baseFadeMs * 1.15));
+
+        var previous = _mcTalkoverCts;
+        var cts = new CancellationTokenSource();
+        _mcTalkoverCts = cts;
+        previous?.Cancel();
+        previous?.Dispose();
+
+        ViewModel.StatusMessage = enabling
+            ? $"🎤 MC NÓI · Đang hạ êm nhạc nền xuống {duckPercent}% (nhấn F9 để nâng lại)"
+            : "🔊 MC NÓI TẮT · Đang nâng nhạc nền trở lại mức chuẩn";
+
+        try
+        {
+            const int steps = 18;
+            var stepDelayMs = Math.Max(15, durationMs / steps);
+            for (var i = 1; i <= steps; i++)
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                var t = i / (double)steps;
+                // Smooth cubic ease-in-out
+                var eased = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2;
+                _mcDuckMultiplier = startMult + (targetMult - startMult) * eased;
+                ApplyEffectiveMasterVolumes();
+                await Task.Delay(stepDelayMs, cts.Token);
+            }
+
+            _mcDuckMultiplier = targetMult;
+            ApplyEffectiveMasterVolumes();
+        }
+        catch (OperationCanceledException) { /* superseded by rapid toggle */ }
+        catch { /* ignore */ }
+    }
+
+    private void BtnEventBackdrop_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var enable = !ViewModel.IsEventBackdropActive;
+        var imagePath = ViewModel.Settings.Current.EmergencySafeSceneImagePath;
+        var ok = ViewModel.VideoPlayer.SetEventBackdrop(enable, imagePath);
+        if (enable && ok)
+        {
+            var hasCustom = !string.IsNullOrWhiteSpace(imagePath) && System.IO.File.Exists(imagePath);
+            ViewModel.StatusMessage = hasCustom
+                ? $"🖼 Đang chiếu Ảnh nền sự kiện: {System.IO.Path.GetFileName(imagePath)}"
+                : "🖼 Đang chiếu Ảnh nền sự kiện (logo mặc định · chuột phải nút NỀN để chọn ảnh riêng)";
+        }
+        else if (!enable)
+        {
+            ViewModel.StatusMessage = "🖼 Đã tắt Ảnh nền sự kiện · quay lại màn hình Karaoke";
+        }
+    }
+
+    private async void BtnEventBackdrop_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        await ChooseEventBackdropImageAsync(activateAfterPick: true);
+    }
+
+    private async Task ChooseEventBackdropImageAsync(bool activateAfterPick)
+    {
+        if (ViewModel is null) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Chọn ảnh nền sự kiện (Backdrop / Logo / Ảnh cưới)",
+            Filter = "File ảnh|*.png;*.jpg;*.jpeg;*.bmp;*.webp|Tất cả file|*.*",
+            FileName = ViewModel.Settings.Current.EmergencySafeSceneImagePath
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        ViewModel.Settings.Current.EmergencySafeSceneImagePath = dialog.FileName;
+        await ViewModel.Settings.SaveAsync();
+        if (activateAfterPick || ViewModel.IsEventBackdropActive)
+            ViewModel.VideoPlayer.SetEventBackdrop(true, dialog.FileName);
+        ViewModel.StatusMessage = $"🖼 Đã đặt Ảnh nền sự kiện: {System.IO.Path.GetFileName(dialog.FileName)}";
+    }
+
+    private void BtnEventBlackout_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var enable = !ViewModel.IsLedBlackout;
+        ViewModel.VideoPlayer.SetBlackout(enable);
+        ViewModel.StatusMessage = enable
+            ? "⬛ BLACKOUT ON · Màn hình chiếu đã tắt đen (nhạc và phiên vẫn giữ)"
+            : "⬛ BLACKOUT OFF · Đã hiển thị lại màn hình chiếu";
+    }
+
+    private void BtnEventCountdown_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var menu = new ContextMenu();
+
+        void AddPreset(string label, int seconds, string title)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (_, _) =>
+            {
+                ViewModel.VideoPlayer.StartCountdown(seconds, title);
+                ViewModel.StatusMessage = $"⏱ Đếm ngược sân khấu: {label}";
+            };
+            menu.Items.Add(item);
+        }
+
+        AddPreset("⏱ 10 giây (Khai mạc nhanh)", 10, "SẮP BẮT ĐẦU");
+        AddPreset("⏱ 1 phút (01:00)", 60, "SẮP BẮT ĐẦU CHƯƠNG TRÌNH");
+        AddPreset("⏱ 3 phút (03:00)", 180, "SẮP BẮT ĐẦU CHƯƠNG TRÌNH");
+        AddPreset("⏱ 5 phút (05:00)", 300, "CHƯƠNG TRÌNH SẮP BẮT ĐẦU");
+        AddPreset("⏱ 10 phút (10:00)", 600, "CHƯƠNG TRÌNH SẮP BẮT ĐẦU");
+        menu.Items.Add(new Separator());
+
+        var customItem = new MenuItem { Header = "✎ Nhập thời gian tùy chỉnh (mm:ss hoặc giây)…" };
+        customItem.Click += (_, _) =>
+        {
+            var dlg = new Controls.Dialogs.InputDialog(
+                "Đếm ngược sự kiện",
+                "Nhập thời gian (vd: 2:30 hoặc 90 giây):",
+                "03:00")
+            {
+                Owner = this
+            };
+            if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.Result)) return;
+            if (!TryParseCountdownSeconds(dlg.Result, out var totalSeconds))
+            {
+                MessageBox.Show(this, "Định dạng không hợp lệ. Hãy nhập dạng 2:30 hoặc số giây (vd: 90).",
+                    "Đếm ngược sự kiện", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            ViewModel.VideoPlayer.StartCountdown(totalSeconds, "SẮP BẮT ĐẦU CHƯƠNG TRÌNH");
+            ViewModel.StatusMessage = $"⏱ Đếm ngược sân khấu: {FormatKaraokeTime(totalSeconds)}";
+        };
+        menu.Items.Add(customItem);
+
+        menu.Items.Add(new Separator());
+        var stopItem = new MenuItem
+        {
+            Header = "⬛ Tắt đếm ngược",
+            Foreground = System.Windows.Media.Brushes.IndianRed,
+            IsEnabled = ViewModel.IsCountdownActive
+        };
+        stopItem.Click += (_, _) =>
+        {
+            ViewModel.VideoPlayer.StopCountdown();
+            ViewModel.StatusMessage = "⏱ Đã tắt đồng hồ đếm ngược";
+        };
+        menu.Items.Add(stopItem);
+
+        menu.PlacementTarget = sender as UIElement;
+        menu.IsOpen = true;
+    }
+
+    private static bool TryParseCountdownSeconds(string raw, out int totalSeconds)
+    {
+        totalSeconds = 0;
+        var text = raw.Trim();
+        if (string.IsNullOrEmpty(text)) return false;
+
+        if (text.Contains(':'))
+        {
+            var parts = text.Split(':');
+            if (parts.Length == 2 &&
+                int.TryParse(parts[0].Trim(), out var mins) &&
+                int.TryParse(parts[1].Trim(), out var secs) &&
+                mins >= 0 && secs >= 0 && secs < 60)
+            {
+                totalSeconds = mins * 60 + secs;
+                return totalSeconds > 0 && totalSeconds <= 36000;
+            }
+            return false;
+        }
+
+        if (int.TryParse(text, out var directSeconds) && directSeconds > 0 && directSeconds <= 36000)
+        {
+            totalSeconds = directSeconds;
+            return true;
+        }
+        return false;
+    }
+
+    private async void BtnEventMarquee_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is null) return;
+        var dlg = new Views.MarqueeDialog(
+            ViewModel.VideoPlayer.ActiveMarqueeText,
+            ViewModel.VideoPlayer.ActiveMarqueeAtTop,
+            ViewModel.Settings.Current.EventMarqueePresets)
+        {
+            Owner = this
+        };
+        var accepted = dlg.ShowDialog() == true;
+
+        if (dlg.PresetsModified)
+        {
+            ViewModel.Settings.Current.EventMarqueePresets = dlg.UpdatedPresets;
+            await ViewModel.Settings.SaveAsync();
+        }
+
+        if (!accepted) return;
+
+        if (dlg.ClearRequested)
+        {
+            ViewModel.VideoPlayer.SetMarquee(null);
+            ViewModel.StatusMessage = "📢 Đã tắt chữ chạy sự kiện";
+        }
+        else
+        {
+            ViewModel.VideoPlayer.SetMarquee(dlg.ResultText, dlg.PlaceAtTop);
+            ViewModel.StatusMessage = $"📢 Đang chạy chữ sự kiện: {dlg.ResultText}";
+        }
+    }
+
     private double GetEffectiveSoundEffectVolume(Models.KaraokeSoundEffect effect)
     {
-        if (_karaokeMuted || ViewModel is null) return 0;
+        if (ShouldMutePlayerInternally() || ViewModel is null) return 0;
         var effectVolume = double.IsFinite(effect.Volume) ? Math.Clamp(effect.Volume, 0, 1) : 1;
-        return Math.Clamp(ViewModel.MasterVolume, 0, 1) * effectVolume;
+        var baseGain = _systemVolumeMonitor.IsAttached
+            ? Math.Clamp(_mcDuckMultiplier, 0, 1)
+            : Math.Clamp(ViewModel.MasterVolume * _mcDuckMultiplier, 0, 1);
+        return baseGain * effectVolume;
     }
 
     private void ApplyAllSoundEffectVolumes()
@@ -2138,12 +2924,21 @@ public partial class MainWindow : Window
     private void SoundEffectSeekSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
         => _soundEffectSeeking = true;
 
-    private void SoundEffectSeekSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
+    private void SoundEffectSeekSlider_LostMouseCapture(object sender, System.Windows.Input.MouseEventArgs e)
     {
+        if (!_soundEffectSeeking) return;
+        _soundEffectSeeking = false;
         if (ViewModel is not null && _selectedSoundEffect is { } effect
             && _soundEffectHandles.TryGetValue(effect.Id, out var handle))
             ViewModel.AudioEngine.Seek(handle, SoundEffectSeekSlider.Value);
-        _soundEffectSeeking = false;
+        UpdateSoundEffectTransport();
+    }
+
+    private void SoundEffectSelectTransport_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not Models.KaraokeSoundEffect effect)
+            return;
+        _selectedSoundEffect = effect;
         UpdateSoundEffectTransport();
     }
 

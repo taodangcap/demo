@@ -44,7 +44,7 @@ jobs:
         shell: pwsh
         run: |
           $publishDir = "publish\win-x64"
-          foreach ($file in @("ShowCuePlayer.exe", "bass.dll")) {
+          foreach ($file in @("ShowCuePlayer.exe", "bass.dll", "wwwroot\index.html")) {
             $path = Join-Path $publishDir $file
             if (!(Test-Path $path)) { throw "Missing required file in publish output: $path" }
           }

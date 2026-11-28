@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ShowCuePlayer.Models;
 
 namespace ShowCuePlayer.Services;
@@ -9,6 +10,8 @@ public interface ISettingsService
     Task LoadAsync();
     Task SaveAsync();
     Task SaveDebouncedAsync(int delayMs = 400);
+    Task ExportToFileAsync(string filePath);
+    Task<bool> ImportFromFileAsync(string filePath);
     event EventHandler SettingsChanged;
 }
 
@@ -46,6 +49,37 @@ public sealed class SettingsService : ISettingsService, IDisposable
             _saveLock.Release();
         }
         SettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static readonly JsonSerializerOptions BackupJsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public async Task ExportToFileAsync(string filePath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        Current.Validate();
+        var dir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+        var json = JsonSerializer.Serialize(Current, BackupJsonOptions);
+        await File.WriteAllTextAsync(filePath, json);
+    }
+
+    public async Task<bool> ImportFromFileAsync(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return false;
+        var json = await File.ReadAllTextAsync(filePath);
+        var imported = JsonSerializer.Deserialize<AppSettings>(json, BackupJsonOptions);
+        if (imported is null)
+            return false;
+        imported.Validate();
+        Current = imported;
+        await SaveAsync();
+        return true;
     }
 
     public Task SaveDebouncedAsync(int delayMs = 400)

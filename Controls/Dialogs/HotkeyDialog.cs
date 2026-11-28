@@ -18,7 +18,7 @@ public sealed class HotkeyDialog : Window
         Result = currentHotkey ?? string.Empty;
         Title = "Gán hotkey";
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Width = 380; Height = 210;
+        Width = 380; SizeToContent = SizeToContent.Height;
         WindowStyle = WindowStyle.ToolWindow;
         ResizeMode = ResizeMode.NoResize;
         Background = (Brush)Application.Current.Resources["BgBaseBrush"];
@@ -88,6 +88,12 @@ public sealed class HotkeyDialog : Window
     {
         e.Handled = true;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            DialogResult = false;
+            return;
+        }
 
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
             or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin)
