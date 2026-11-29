@@ -575,7 +575,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
     public void EnsureOutputArmed()
     {
-        if (!_isOutputArmed)
+        if (!_isOutputArmed || _videoWindow is not { IsLoaded: true })
         {
             RunOnUi(() => ArmOutput());
         }
@@ -797,6 +797,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
         if (_videoWindow != null)
         {
             _videoWindow.Stop();
+            _videoWindow.AllowClose = true;
             _videoWindow.Close();
             _videoWindow = null;
         }
@@ -1000,7 +1001,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
         // directly in Win32 (leaving WPF's cached Left/Top stale at -20000 so setting Left = -20000 would no-op).
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
         if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, HWND_NOTOPMOST, -20000, -20000, widthPx, heightPx, SWP_NOACTIVATE);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, -20000, -20000, widthPx, heightPx, SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
         if (window is VideoWindow offscreenVideoWindow)
             offscreenVideoWindow.RefreshProgramLayout();
@@ -1009,6 +1010,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new(-2);
     private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;
     private const uint PW_CLIENTONLY = 0x00000001;
     private const uint PW_RENDERFULLCONTENT = 0x00000002;

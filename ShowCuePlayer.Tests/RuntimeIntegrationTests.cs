@@ -655,6 +655,120 @@ public sealed class RuntimeIntegrationTests
                 var videoWin = new ShowCuePlayer.Views.VideoWindow();
                 Assert.IsNotNull(videoWin);
 
+                // Closing VideoWindow via X while Karaoke is active must cancel destruction and trigger EscapeRequested
+                // (so external pop-out hides to offscreen PROGRAM preview instead of killing live Karaoke)
+                videoWin.PlayerWebView.Visibility = System.Windows.Visibility.Visible;
+                Assert.IsTrue(videoWin.IsKaraokeSessionActive);
+                videoWin.Left = -20000;
+                videoWin.Top = -20000;
+                videoWin.ShowInTaskbar = false;
+                videoWin.Show();
+                try
+                {
+                    bool escapeFired = false;
+                    videoWin.EscapeRequested += (_, _) => escapeFired = true;
+                    videoWin.Close(); // simulates user clicking X button
+                    PumpCurrentDispatcher();
+                    Assert.IsTrue(videoWin.IsLoaded, "Clicking X while Karaoke is active must keep VideoWindow alive.");
+                    Assert.IsTrue(escapeFired, "Clicking X while Karaoke is active must redirect to EscapeRequested (preview mode).");
+                }
+                finally
+                {
+                    videoWin.AllowClose = true;
+                    videoWin.Close();
+                }
+
+                // End-to-end VideoPlayerService lifecycle: Preview -> Windowed -> X close -> Overlay + X -> Re-open -> Forced close recovery -> Clean Disarm
+                var vpSvc = new VideoPlayerService();
+                try
+                {
+                    var primaryScreen = System.Windows.Forms.Screen.AllScreens[0];
+                    vpSvc.SetPreviewOnlyOutput();
+                    vpSvc.EnsureOutputArmed();
+                    Assert.IsTrue(vpSvc.IsOutputArmed);
+                    Assert.IsNotNull(vpSvc.OutputWindow);
+                    Assert.IsTrue(vpSvc.OutputWindow.IsLoaded);
+
+                    // Activate Karaoke session inside OutputWindow
+                    vpSvc.OutputWindow.PlayerWebView.Visibility = System.Windows.Visibility.Visible;
+                    Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
+
+                    // Pop out to Windowed mode ("CỬA SỔ")
+                    vpSvc.SetWindowedOutput(true, primaryScreen);
+                    Assert.IsTrue(vpSvc.IsWindowedOutput);
+                    Assert.IsFalse(vpSvc.IsPreviewOnlyOutput);
+                    Assert.AreEqual(System.Windows.WindowStyle.SingleBorderWindow, vpSvc.OutputWindow.WindowStyle);
+                    var winHwnd = new System.Windows.Interop.WindowInteropHelper(vpSvc.OutputWindow).Handle;
+                    Assert.IsTrue(GetWindowRect(winHwnd, out var onScreenRect));
+                    Assert.IsTrue(onScreenRect.Left > -5000, $"Expected windowed output on-screen, got Left={onScreenRect.Left}");
+
+                    // Simulate user clicking X on the windowed output
+                    vpSvc.OutputWindow.Close();
+                    PumpCurrentDispatcher();
+                    Assert.IsNotNull(vpSvc.OutputWindow, "Clicking X during Karaoke must NOT null out OutputWindow.");
+                    Assert.IsTrue(vpSvc.OutputWindow.IsLoaded, "Clicking X during Karaoke must keep OutputWindow loaded.");
+                    Assert.IsTrue(vpSvc.IsOutputArmed, "Clicking X during Karaoke must keep output armed.");
+                    Assert.IsTrue(vpSvc.IsPreviewOnlyOutput, "Clicking X during Karaoke must hide back to PROGRAM preview.");
+                    Assert.IsFalse(vpSvc.IsWindowedOutput);
+                    Assert.AreEqual(System.Windows.WindowStyle.None, vpSvc.OutputWindow.WindowStyle);
+                    Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
+                    Assert.IsTrue(GetWindowRect(winHwnd, out var offScreenRect));
+                    Assert.IsTrue(offScreenRect.Left <= -10000 && offScreenRect.Top <= -10000,
+                        $"Expected offscreen preview after X, got ({offScreenRect.Left},{offScreenRect.Top})");
+
+                    // Clicking X while Event Backdrop overlay hides KaraokeWebView must STILL preserve Karaoke session
+                    Assert.IsTrue(vpSvc.SetEventBackdrop(true, null));
+                    vpSvc.SetWindowedOutput(true, primaryScreen);
+                    vpSvc.OutputWindow.Close();
+                    PumpCurrentDispatcher();
+                    Assert.IsTrue(vpSvc.OutputWindow is { IsLoaded: true }, "Clicking X during Backdrop over Karaoke must keep OutputWindow alive.");
+                    Assert.IsTrue(vpSvc.IsPreviewOnlyOutput);
+                    Assert.IsTrue(vpSvc.IsEventBackdropActive);
+                    Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
+                    Assert.IsTrue(vpSvc.SetEventBackdrop(false, null));
+
+                    // Re-opening Windowed mode a 2nd time after clicking X works cleanly
+                    vpSvc.SetWindowedOutput(true, primaryScreen);
+                    Assert.IsTrue(vpSvc.IsWindowedOutput);
+                    Assert.IsTrue(GetWindowRect(winHwnd, out var secondOnScreenRect));
+                    Assert.IsTrue(secondOnScreenRect.Left > -5000);
+
+                    // Recovery: if OutputWindow was forcibly closed, EnsureOutputArmed() recreates a live window
+                    var deadWindow = vpSvc.OutputWindow!;
+                    deadWindow.AllowClose = true;
+                    deadWindow.Close();
+                    PumpCurrentDispatcher();
+                    Assert.IsNull(vpSvc.OutputWindow);
+                    Assert.IsFalse(vpSvc.IsOutputArmed);
+
+                    vpSvc.SetPreviewOnlyOutput();
+                    vpSvc.EnsureOutputArmed();
+                    Assert.IsTrue(vpSvc.IsOutputArmed);
+                    Assert.IsNotNull(vpSvc.OutputWindow);
+                    Assert.IsTrue(vpSvc.OutputWindow.IsLoaded);
+                    Assert.IsFalse(ReferenceEquals(deadWindow, vpSvc.OutputWindow));
+
+                    // HideKaraoke clears IsKaraokeSessionActive (including overlay flag), then SetOutputEnabled(false) disarms cleanly
+                    vpSvc.OutputWindow.PlayerWebView.Visibility = System.Windows.Visibility.Visible;
+                    vpSvc.SetEventBackdrop(true, null);
+                    vpSvc.OutputWindow.HideKaraoke();
+                    Assert.IsFalse(vpSvc.OutputWindow.IsKaraokeSessionActive);
+                    vpSvc.SetOutputEnabled(false);
+                    PumpCurrentDispatcher();
+                    Assert.IsNull(vpSvc.OutputWindow);
+                    Assert.IsFalse(vpSvc.IsOutputArmed);
+                }
+                finally
+                {
+                    if (vpSvc.OutputWindow is { } leftover)
+                    {
+                        leftover.AllowClose = true;
+                        leftover.Close();
+                    }
+                }
+
+                videoWin = new ShowCuePlayer.Views.VideoWindow();
+
                 // Phase 1 Stage Console overlays on VideoWindow
                 Assert.IsTrue(videoWin.SetEventBackdrop(true, null));
                 Assert.IsTrue(videoWin.IsEventBackdropActive);
@@ -971,6 +1085,15 @@ public sealed class RuntimeIntegrationTests
             await server.DisposeAsync();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
         }
+    }
+
+    private static void PumpCurrentDispatcher()
+    {
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Background,
+            new Action(() => frame.Continue = false));
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

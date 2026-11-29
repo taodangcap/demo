@@ -537,7 +537,30 @@ public partial class VideoWindow : Window
     }
 
     public bool IsKaraokeSessionActive
-        => KaraokeWebView.Visibility == Visibility.Visible || _karaokeHiddenForOverlay;
+        => KaraokeWebView.Visibility == Visibility.Visible
+           || _karaokeHiddenForOverlay
+           || _isKaraokeNavigating;
+
+    /// <summary>
+    /// Set to true before intentionally closing/disarming the output window (e.g. app exit or DisarmOutput).
+    /// When false and a Karaoke session is active, clicking the window's X button hides the external window
+    /// back to offscreen PROGRAM preview instead of destroying the live Karaoke player.
+    /// </summary>
+    public bool AllowClose { get; set; }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!AllowClose
+            && IsKaraokeSessionActive
+            && Application.Current is not null
+            && !Application.Current.Dispatcher.HasShutdownStarted)
+        {
+            e.Cancel = true;
+            Dispatcher.BeginInvoke(() => EscapeRequested?.Invoke(this, EventArgs.Empty));
+            return;
+        }
+        base.OnClosing(e);
+    }
 
     private bool HasBlockingAirspaceOverlay()
         => BlackoutOverlay.Visibility == Visibility.Visible
@@ -1214,6 +1237,7 @@ public partial class VideoWindow : Window
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
+        _karaokeHiddenForOverlay = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1463,6 +1487,7 @@ public partial class VideoWindow : Window
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
+        _karaokeHiddenForOverlay = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;

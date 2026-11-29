@@ -136,7 +136,8 @@ public partial class MainWindow : Window
 
         if (e.PropertyName is nameof(MainViewModel.IsOutputPlaying)
             or nameof(MainViewModel.IsVideoOutputEnabled)
-            or nameof(MainViewModel.IsKaraokeOutputOn))
+            or nameof(MainViewModel.IsKaraokeOutputOn)
+            or nameof(MainViewModel.ProgramOutputModeText))
         {
             if (e.PropertyName == nameof(MainViewModel.IsKaraokeOutputOn)
                 && ViewModel?.IsKaraokeOutputOn == false
@@ -341,12 +342,21 @@ public partial class MainWindow : Window
             if (navigatePlayer &&
                 Uri.TryCreate(ViewModel.KaraokePlayerUrl, UriKind.Absolute, out var player))
             {
-                var patternToClear = ViewModel.VideoPlayer.ActiveTestPattern;
-                var patternVersionToClear = ViewModel.VideoPlayer.TestPatternVersion;
-                var safeSceneVersionToClear = ViewModel.VideoPlayer.SafeSceneVersion;
-                if (_karaokeSecondaryWindow is not null)
+                if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
                 {
+                    // Output window was closed or not yet armed — revive it into PROGRAM preview automatically
+                    ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                    await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
+                }
+                else
+                {
+                    var patternToClear = ViewModel.VideoPlayer.ActiveTestPattern;
+                    var patternVersionToClear = ViewModel.VideoPlayer.TestPatternVersion;
+                    var safeSceneVersionToClear = ViewModel.VideoPlayer.SafeSceneVersion;
                     ViewModel.CancelMixerTakeForExternalProgramChange();
+                    _karaokeSecondaryWindow.SetKaraokeVolume(GetEffectiveKaraokeVolume());
+                    _karaokeSecondaryWindow.SetKaraokeMuted(ShouldMutePlayerInternally());
+                    _karaokeSecondaryWindow.SetKaraokeAutoNext(ViewModel.KaraokeAutoNextEnabled);
                     var navigated = await _karaokeSecondaryWindow.NavigateAsync(player.ToString());
                     if (navigated)
                     {
@@ -361,8 +371,9 @@ public partial class MainWindow : Window
                         {
                             ViewModel.VideoPlayer.ClearTestPattern();
                         }
+                        RefreshKaraokeOnlyProgramPreview();
                     }
-                    else if (!navigated)
+                    else
                     {
                         ViewModel.StatusMessage = "Karaoke navigation failed · test pattern vẫn được giữ";
                     }
@@ -653,7 +664,11 @@ public partial class MainWindow : Window
         StopAllSoundEffects(refresh: false);
         _soundEffectTimer.Stop();
         _windowMirror.Dispose();
-        _karaokeSecondaryWindow?.Close();
+        if (_karaokeSecondaryWindow is not null)
+        {
+            _karaokeSecondaryWindow.AllowClose = true;
+            _karaokeSecondaryWindow.Close();
+        }
         _karaokeSecondaryWindow = null;
         try { ViewModel?.VideoPlayer.SetOutputEnabled(false); } catch { /* ignore */ }
         try
@@ -1368,11 +1383,23 @@ public partial class MainWindow : Window
 
     // ─── Karaoke Logic (operator desk) ───────────────────────────────────
 
-    private void BtnKaraokeRefreshAll_Click(object sender, RoutedEventArgs e)
+    private async void BtnKaraokeRefreshAll_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is null) return;
-        ViewModel.ApplyKaraokeSessionCommand.Execute(null);
-        ViewModel.StatusMessage = "↻ Đã tải lại khung chọn bài và màn hình TV";
+        try
+        {
+            ViewModel.PrepareKaraokeSessionSilent();
+            await ApplyKaraokeUrlsToWebViewsAsync(
+                navigateRemote: true,
+                navigatePlayer: true,
+                delayRemoteMs: 0,
+                forceRemoteReload: true);
+            ViewModel.StatusMessage = "↻ Đã tải lại khung chọn bài và màn hình TV (PROGRAM)";
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusMessage = $"Lỗi tải lại trang: {ex.Message}";
+        }
     }
 
     private void BtnKaraokeApply_Click(object sender, RoutedEventArgs e)
@@ -1513,13 +1540,25 @@ public partial class MainWindow : Window
         dialog.ShowDialog();
     }
 
-    private void BtnKaraokeReloadRemote_Click(object sender, RoutedEventArgs e)
+    private async void BtnKaraokeReloadRemote_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is null) return;
-        if (string.IsNullOrWhiteSpace(ViewModel.KaraokeRemoteUrl))
-            ViewModel.PrepareKaraokeSessionSilent();
-        NavigateRemoteNow(ViewModel.KaraokeRemoteUrl, forceReload: true);
-        ViewModel.StatusMessage = "Đã tải lại khung chọn bài (Web Operator)";
+        try
+        {
+            if (string.IsNullOrWhiteSpace(ViewModel.KaraokeRemoteUrl))
+                ViewModel.PrepareKaraokeSessionSilent();
+            if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
+            {
+                ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
+            }
+            NavigateRemoteNow(ViewModel.KaraokeRemoteUrl, forceReload: true);
+            ViewModel.StatusMessage = "Đã tải lại khung chọn bài (Web Operator)";
+        }
+        catch (Exception ex)
+        {
+            ViewModel.StatusMessage = $"Lỗi tải lại khung chọn bài: {ex.Message}";
+        }
     }
 
 
@@ -1811,7 +1850,7 @@ public partial class MainWindow : Window
     {
         if (ViewModel is null) return;
         ViewModel.VideoPlayer.SetPreviewOnlyOutput();
-        if (!ViewModel.IsKaraokeOutputOn)
+        if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
         {
             if (!await OpenKaraokeOutputAsync()) return;
         }
@@ -1845,7 +1884,7 @@ public partial class MainWindow : Window
             if (screenInfo is not null)
                 ViewModel.SelectedVideoScreen = screenInfo;
 
-            if (!ViewModel.IsKaraokeOutputOn)
+            if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
             {
                 if (!await OpenKaraokeOutputAsync()) return;
             }
@@ -1881,7 +1920,7 @@ public partial class MainWindow : Window
         // Apply placement first to avoid a one-frame fullscreen jump during a live switch.
         // Do NOT overwrite ViewModel.SelectedVideoScreen so the user's saved fullscreen projector (e.g. M2) stays intact.
         ViewModel.VideoPlayer.SetWindowedOutput(true, target.Screen);
-        if (!ViewModel.IsKaraokeOutputOn)
+        if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
         {
             if (!await OpenKaraokeOutputAsync()) return;
         }
