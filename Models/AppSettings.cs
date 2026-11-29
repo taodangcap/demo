@@ -72,6 +72,8 @@ public class AppSettings
     public string TvIdleLogoPath { get; set; } = string.Empty;
     /// <summary>Tự bung Fullscreen ra màn phụ (M2/LED) ngay khi khởi động app.</summary>
     public bool AutoFullscreenSecondaryOnStartup { get; set; } = false;
+    /// <summary>Tự bung Fullscreen ra màn phụ (M2/LED) khi bấm Phát bài hát (1 màn vẫn giữ gọn trong PROGRAM).</summary>
+    public bool AutoOpenSecondaryOnPlay { get; set; } = true;
     /// <summary>Chế độ hiển thị ảnh nền Backdrop: Uniform (Vừa khung) | UniformToFill (Tràn viền).</summary>
     public string EventBackdropStretchMode { get; set; } = "Uniform";
     /// <summary>Tốc độ chữ chạy Marquee: slow | normal | fast.</summary>

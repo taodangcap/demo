@@ -23,6 +23,36 @@ public sealed class KaraokeSessionHub : IDisposable
     /// <summary>Raised when connected remote count changes for a session token.</summary>
     public event Action<string, int>? RemoteClientsChanged;
 
+    /// <summary>Raised whenever an authorized command is dispatched for a session (token, command, optional videoTitle).</summary>
+    public event Action<string, string, string?>? PlaybackCommandDispatched;
+
+    public bool HasAuthenticatedPlayer(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
+            return false;
+        lock (entry.SyncRoot)
+        {
+            return entry.Peers.Any(p =>
+                p.Socket.State == WebSocketState.Open &&
+                string.Equals(p.Role, "player", StringComparison.OrdinalIgnoreCase) &&
+                IsPeerAuthorizedLocked(entry, p));
+        }
+    }
+
+    private void NotifyPlaybackCommandDispatched(string token, string command, JsonNode? data)
+    {
+        var handler = PlaybackCommandDispatched;
+        if (handler is null || string.IsNullOrWhiteSpace(command)) return;
+        string? title = null;
+        try
+        {
+            if (data is JsonObject obj && obj.TryGetPropertyValue("video", out var videoNode))
+                title = TryReadString(videoNode, "title");
+        }
+        catch { /* ignore malformed metadata */ }
+        try { handler.Invoke(token, command, title); } catch { /* ignore subscriber errors */ }
+    }
+
     public int GetRemoteClientCount(string? token)
     {
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
@@ -328,6 +358,8 @@ public sealed class KaraokeSessionHub : IDisposable
         foreach (var waiter in waitersToWake)
             waiter.TrySetResult(waiterPayload);
 
+        NotifyPlaybackCommandDispatched(entry.Token, cmd.Command, cmd.Data);
+
         return (200, new { status = "ok", commandId = cmd.Id });
     }
 
@@ -450,6 +482,7 @@ public sealed class KaraokeSessionHub : IDisposable
                         int clientCount;
                         JsonNode? initialState = null;
                         List<WsPeer> otherPeers;
+                        List<PendingCommand>? pendingPlayerCommands = null;
 
                         lock (entry.SyncRoot)
                         {
@@ -488,6 +521,11 @@ public sealed class KaraokeSessionHub : IDisposable
                             otherPeers = entry.Peers.Where(p => !ReferenceEquals(p, selfPeer) && p.Socket.State == WebSocketState.Open).ToList();
                             if (selfPeer.Role == "remote")
                                 initialState = entry.State;
+                            else if (selfPeer.Role == "player" && authenticated && entry.Commands.Count > 0)
+                            {
+                                pendingPlayerCommands = new List<PendingCommand>(entry.Commands);
+                                entry.Commands.Clear();
+                            }
                         }
 
                         if (selfPeer.Role == "remote")
@@ -505,6 +543,22 @@ public sealed class KaraokeSessionHub : IDisposable
                             clientCount
                         }, JsonOptions);
                         await SendTextSafeAsync(ws, selfPeer, joinedPayload);
+
+                        if (pendingPlayerCommands is not null)
+                        {
+                            foreach (var pending in pendingPlayerCommands)
+                            {
+                                var pendingPayload = JsonSerializer.SerializeToUtf8Bytes(new
+                                {
+                                    type = "command",
+                                    id = pending.Id,
+                                    command = pending.Command,
+                                    data = pending.Data,
+                                    timestamp = pending.Timestamp
+                                }, JsonOptions);
+                                await SendTextSafeAsync(ws, selfPeer, pendingPayload);
+                            }
+                        }
 
                         if (otherPeers.Count > 0)
                         {
@@ -536,18 +590,40 @@ public sealed class KaraokeSessionHub : IDisposable
                         if (selfPeer is null || joinedSession is null) continue;
                         var authPwd = (TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
                         bool ok;
+                        List<PendingCommand>? pendingAfterAuth = null;
                         lock (joinedSession.SyncRoot)
                         {
                             var requiredPwd = joinedSession.Password?.Trim() ?? string.Empty;
                             ok = requiredPwd.Length == 0 || string.Equals(requiredPwd, authPwd, StringComparison.Ordinal);
                             selfPeer.Authenticated = ok;
                             selfPeer.AuthenticatedPassword = ok && requiredPwd.Length > 0 ? requiredPwd : null;
+                            if (ok && selfPeer.Role == "player" && joinedSession.Commands.Count > 0)
+                            {
+                                pendingAfterAuth = new List<PendingCommand>(joinedSession.Commands);
+                                joinedSession.Commands.Clear();
+                            }
                         }
 
                         var resp = ok
                             ? JsonSerializer.SerializeToUtf8Bytes(new { type = "auth_success", token = joinedSession.Token }, JsonOptions)
                             : JsonSerializer.SerializeToUtf8Bytes(new { type = "auth_failed", error = "Mật khẩu không chính xác" }, JsonOptions);
                         await SendTextSafeAsync(ws, selfPeer, resp);
+
+                        if (pendingAfterAuth is not null)
+                        {
+                            foreach (var pending in pendingAfterAuth)
+                            {
+                                var pendingPayload = JsonSerializer.SerializeToUtf8Bytes(new
+                                {
+                                    type = "command",
+                                    id = pending.Id,
+                                    command = pending.Command,
+                                    data = pending.Data,
+                                    timestamp = pending.Timestamp
+                                }, JsonOptions);
+                                await SendTextSafeAsync(ws, selfPeer, pendingPayload);
+                            }
+                        }
                         break;
                     }
 
@@ -646,6 +722,8 @@ public sealed class KaraokeSessionHub : IDisposable
 
                         foreach (var waiter in waitersToWake)
                             waiter.TrySetResult(waiterPayload);
+
+                        NotifyPlaybackCommandDispatched(joinedSession.Token, cmd.Command, cmd.Data);
 
                         await SendTextSafeAsync(ws, selfPeer, JsonSerializer.SerializeToUtf8Bytes(new
                         {

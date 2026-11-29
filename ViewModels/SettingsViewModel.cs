@@ -42,6 +42,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _tvIdleSubtitle = "Đang chờ chọn bài hát để phát";
     [ObservableProperty] private string _tvIdleLogoPath = string.Empty;
     [ObservableProperty] private bool _autoFullscreenSecondaryOnStartup;
+    [ObservableProperty] private bool _autoOpenSecondaryOnPlay = true;
     [ObservableProperty] private string _emergencySafeSceneImagePath = string.Empty;
     [ObservableProperty] private string _eventBackdropStretchMode = "Uniform";
     [ObservableProperty] private string _eventMarqueeSpeed = "normal";
@@ -152,6 +153,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             TvIdleSubtitle = s.TvIdleSubtitle ?? string.Empty;
             TvIdleLogoPath = s.TvIdleLogoPath ?? string.Empty;
             AutoFullscreenSecondaryOnStartup = s.AutoFullscreenSecondaryOnStartup;
+            AutoOpenSecondaryOnPlay = s.AutoOpenSecondaryOnPlay;
             EmergencySafeSceneImagePath = s.EmergencySafeSceneImagePath ?? string.Empty;
             EventBackdropStretchMode = s.EventBackdropStretchMode;
             EventMarqueeSpeed = s.EventMarqueeSpeed;
@@ -491,6 +493,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
         s.TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
         s.AutoFullscreenSecondaryOnStartup = AutoFullscreenSecondaryOnStartup;
+        s.AutoOpenSecondaryOnPlay = AutoOpenSecondaryOnPlay;
         s.EmergencySafeSceneImagePath = EmergencySafeSceneImagePath?.Trim() ?? string.Empty;
         s.EventBackdropStretchMode = EventBackdropStretchMode;
         s.EventMarqueeSpeed = EventMarqueeSpeed;

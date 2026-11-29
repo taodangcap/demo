@@ -53,6 +53,11 @@ public partial class MainWindow : Window
     private int _lastAppliedBassDeviceIndex = -1;
     private CancellationTokenSource? _mcTalkoverCts;
     private double _mcDuckMultiplier = 1.0;
+    private CancellationTokenSource? _playbackWatchdogCts;
+    private long _playbackWatchdogVersion;
+    private DateTime _lastKaraokeBridgePlayingUtc = DateTime.MinValue;
+    private bool _autoOpenSecondaryArmed;
+    private string _lastPlayingTrackTitle = string.Empty;
     public Microsoft.Web.WebView2.Core.CoreWebView2? OperatorControlWebViewCore
         => KaraokeOnlyControlWebView?.CoreWebView2;
 
@@ -111,6 +116,7 @@ public partial class MainWindow : Window
             ViewModel.KaraokeToggleOutputRequested += OnKaraokeToggleOutputRequested;
             ViewModel.MixerKaraokeTakeRequested += OnMixerKaraokeTakeRequested;
             ViewModel.SoundEffectHotkeyPressed += OnSoundEffectHotkeyPressed;
+            ViewModel.KaraokePlaybackCommandDispatched += OnKaraokePlaybackCommandDispatched;
             ViewModel.PropertyChanged += ViewModel_PropertyChanged;
             ViewModel.Settings.SettingsChanged += Settings_SettingsChanged;
             ViewModel.AudioEngine.ChannelEnded += SoundEffectAudio_ChannelEnded;
@@ -145,6 +151,12 @@ public partial class MainWindow : Window
             {
                 _karaokeSecondaryWindow = null;
                 ResetKaraokeProgress();
+            }
+            if (e.PropertyName == nameof(MainViewModel.ProgramOutputModeText)
+                && string.Equals(ViewModel?.ProgramOutputModeText, "PROGRAM · PREVIEW", StringComparison.Ordinal))
+            {
+                // User hid external output via Esc / X / ẨN MÀN TV: keep it hidden until the NEXT song is played.
+                _autoOpenSecondaryArmed = false;
             }
             Dispatcher.BeginInvoke(RefreshKaraokeOnlyProgramPreview);
         }
@@ -658,6 +670,9 @@ public partial class MainWindow : Window
         _mcTalkoverCts?.Cancel();
         _mcTalkoverCts?.Dispose();
         _mcTalkoverCts = null;
+        _playbackWatchdogCts?.Cancel();
+        _playbackWatchdogCts?.Dispose();
+        _playbackWatchdogCts = null;
         _systemVolumeMonitor.VolumeChanged -= OnSystemVolumeChanged;
         _systemVolumeMonitor.Dispose();
         StopKaraokeOnlyProgramPreview();
@@ -699,6 +714,7 @@ public partial class MainWindow : Window
             ViewModel.KaraokeToggleOutputRequested -= OnKaraokeToggleOutputRequested;
             ViewModel.MixerKaraokeTakeRequested -= OnMixerKaraokeTakeRequested;
             ViewModel.SoundEffectHotkeyPressed -= OnSoundEffectHotkeyPressed;
+            ViewModel.KaraokePlaybackCommandDispatched -= OnKaraokePlaybackCommandDispatched;
             ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
             ViewModel.Settings.SettingsChanged -= Settings_SettingsChanged;
             ViewModel.AudioEngine.ChannelEnded -= SoundEffectAudio_ChannelEnded;
@@ -730,13 +746,162 @@ public partial class MainWindow : Window
         }
         ViewModel?.ApplyKaraokeBridgeState(action, title);
         if (action is not null &&
+            (action.Equals("playing", StringComparison.OrdinalIgnoreCase) ||
+             action.Equals("play", StringComparison.OrdinalIgnoreCase) ||
+             action.Equals("resumed", StringComparison.OrdinalIgnoreCase)))
+        {
+            _lastKaraokeBridgePlayingUtc = DateTime.UtcNow;
+            CancelPlaybackSelfHealWatchdog();
+            var cleanTitle = title?.Trim() ?? string.Empty;
+            if (!string.IsNullOrEmpty(cleanTitle) &&
+                !string.Equals(cleanTitle, _lastPlayingTrackTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                _lastPlayingTrackTitle = cleanTitle;
+                _autoOpenSecondaryArmed = true;
+            }
+            if (_autoOpenSecondaryArmed)
+                _ = TryAutoOpenSecondaryScreenAsync();
+        }
+        else if (action is not null &&
             (action.Equals("ended", StringComparison.OrdinalIgnoreCase) ||
              action.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
              action.Equals("ready", StringComparison.OrdinalIgnoreCase) ||
              action.Equals("stopped", StringComparison.OrdinalIgnoreCase) ||
              action.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
              action.Equals("empty", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (action.Equals("ended", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("stopped", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
+                action.Equals("empty", StringComparison.OrdinalIgnoreCase))
+            {
+                _lastPlayingTrackTitle = string.Empty;
+            }
             ResetKaraokeProgress();
+        }
+    }
+
+    private async void OnKaraokePlaybackCommandDispatched(string command, string? videoTitle)
+    {
+        if (_isClosing || ViewModel is null || string.IsNullOrWhiteSpace(command)) return;
+        var isStartCommand = command.Equals("playVideo", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("next", StringComparison.OrdinalIgnoreCase)
+            || command.Equals("replay", StringComparison.OrdinalIgnoreCase);
+        if (!isStartCommand) return;
+
+        try
+        {
+            _autoOpenSecondaryArmed = true;
+            var commandUtc = DateTime.UtcNow;
+            var version = Interlocked.Increment(ref _playbackWatchdogVersion);
+
+            if (!string.IsNullOrWhiteSpace(videoTitle))
+            {
+                var cleanTitle = videoTitle.Trim();
+                ViewModel.KaraokeNowTitle = $"⏳ {cleanTitle}";
+                ViewModel.StatusMessage = $"⏳ Đang nạp vào PROGRAM: {cleanTitle}";
+            }
+
+            // 1. Instant self-heal: if VideoWindow was closed or unloaded, revive it now.
+            //    KaraokeSessionHub buffers the command and flushes it the moment the new player joins WS.
+            if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
+            {
+                ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
+            }
+
+            // 2. Auto-open Màn 2 Fullscreen on multi-monitor setups (1-monitor stays cleanly inside PROGRAM).
+            await TryAutoOpenSecondaryScreenAsync();
+
+            // 3. Arm self-heal watchdog in case the WebView player dropped WebSocket silently.
+            StartPlaybackSelfHealWatchdog(version, commandUtc);
+        }
+        catch (Exception ex)
+        {
+            if (ViewModel is not null)
+                ViewModel.StatusMessage = $"Lỗi tự mở PROGRAM: {ex.Message}";
+        }
+    }
+
+    private async Task TryAutoOpenSecondaryScreenAsync()
+    {
+        if (_isClosing || ViewModel is null || !_autoOpenSecondaryArmed) return;
+        if (!ViewModel.Settings.Current.AutoOpenSecondaryOnPlay) return;
+        // User preference: only auto-pop Fullscreen when a 2nd monitor (M2/LED) exists;
+        // single-monitor setups stay cleanly inside the PROGRAM preview frame without covering the desk.
+        if (ViewModel.VideoScreens.Count <= 1) return;
+        if (!ViewModel.VideoPlayer.IsPreviewOnlyOutput)
+        {
+            _autoOpenSecondaryArmed = false;
+            return;
+        }
+        if (ViewModel.VideoPlayer.IsBlackout
+            || ViewModel.VideoPlayer.IsEventBackdropActive
+            || ViewModel.VideoPlayer.IsFrozen)
+            return;
+
+        try
+        {
+            var hostScreen = System.Windows.Forms.Screen.FromHandle(
+                new System.Windows.Interop.WindowInteropHelper(this).EnsureHandle());
+            var secondary = ViewModel.SelectedVideoScreen is { Screen: not null } selected
+                && !string.Equals(selected.DeviceName, hostScreen.DeviceName, StringComparison.OrdinalIgnoreCase)
+                    ? selected
+                    : ResolveSmartSecondaryScreen();
+
+            if (secondary?.Screen is null
+                || string.Equals(secondary.DeviceName, hostScreen.DeviceName, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            _autoOpenSecondaryArmed = false;
+            await OpenProgramFullscreenAsync(secondary.Screen, secondary, secondary.DisplayName);
+        }
+        catch { /* ignore transient display switch errors */ }
+    }
+
+    private void CancelPlaybackSelfHealWatchdog()
+    {
+        var prev = _playbackWatchdogCts;
+        _playbackWatchdogCts = null;
+        try { prev?.Cancel(); prev?.Dispose(); } catch { /* ignore */ }
+    }
+
+    private void StartPlaybackSelfHealWatchdog(long version, DateTime commandUtc)
+    {
+        CancelPlaybackSelfHealWatchdog();
+        var cts = new CancellationTokenSource();
+        _playbackWatchdogCts = cts;
+        _ = RunPlaybackSelfHealWatchdogAsync(version, commandUtc, cts.Token);
+    }
+
+    private async Task RunPlaybackSelfHealWatchdogAsync(long version, DateTime commandUtc, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(3500, ct);
+            if (ct.IsCancellationRequested || _isClosing || ViewModel is null) return;
+            if (version != Volatile.Read(ref _playbackWatchdogVersion)) return;
+            if (_lastKaraokeBridgePlayingUtc >= commandUtc) return;
+
+            var windowDead = !ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true };
+            var playerDisconnected = !ViewModel.IsKaraokePlayerConnected;
+            if (!windowDead && !playerDisconnected) return;
+
+            ViewModel.StatusMessage = "⚠ PROGRAM mất kết nối player · đang tự khôi phục…";
+            if (windowDead)
+            {
+                ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
+            }
+            else
+            {
+                await ApplyKaraokeUrlsToWebViewsAsync(navigateRemote: false, navigatePlayer: true, delayRemoteMs: 0);
+            }
+            RefreshKaraokeOnlyProgramPreview();
+        }
+        catch (OperationCanceledException) { /* superseded by playing state or next command */ }
+        catch { /* best-effort watchdog */ }
     }
 
     private void OnKaraokeProgressChanged(double positionSeconds, double durationSeconds)
@@ -1948,6 +2113,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _autoOpenSecondaryArmed = false;
         if (ViewModel.IsVideoOutputEnabled)
             ViewModel.IsVideoOutputEnabled = false;
         ViewModel.VideoPlayer.SetPreviewOnlyOutput();

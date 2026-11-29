@@ -266,7 +266,7 @@
                                           SelectedValue="{Binding EventBackdropStretchMode, Mode=TwoWay}"/>
                             </Grid>
 
-                            <Grid Margin="0,0,0,12">
+                            <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="136"/>
                                     <ColumnDefinition Width="*"/>
@@ -276,6 +276,18 @@
                                 <CheckBox Grid.Column="1" IsChecked="{Binding AutoFullscreenSecondaryOnStartup}"
                                           VerticalAlignment="Center"
                                           Content="Tự chiếu Fullscreen ra màn phụ / LED ngay khi mở app"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Tự chiếu khi phát" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding AutoOpenSecondaryOnPlay}"
+                                          VerticalAlignment="Center"
+                                          Content="Tự bung Fullscreen ra Màn 2 khi bấm Phát bài (1 màn giữ gọn trong PROGRAM)"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,4,0,12"/>

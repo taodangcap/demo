@@ -1087,6 +1087,107 @@ public sealed class RuntimeIntegrationTests
         }
     }
 
+    [TestMethod]
+    public async Task LocalKaraokeServer_AuthenticatedPlayerAndRemote_DeliverPlayVideoAndFlushBufferedCommandsOnReconnect()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-play-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            server.EnsureSessionRegistered("MIXH88", "1234");
+            Assert.IsFalse(server.HasAuthenticatedPlayer("MIXH88"));
+
+            var dispatchedEvents = new List<(string Token, string Command, string? Title)>();
+            server.PlaybackCommandDispatched += (t, c, title) => dispatchedEvents.Add((t, c, title));
+
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var playerWs = new System.Net.WebSockets.ClientWebSocket();
+            using var remoteWs = new System.Net.WebSockets.ClientWebSocket();
+
+            await playerWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(playerWs, "{\"type\":\"join\",\"token\":\"MIXH88\",\"role\":\"player\",\"password\":\"1234\"}", cts.Token);
+            using (var joinedPlayer = await ReceiveWsJsonUntilTypeAsync(playerWs, "joined", cts.Token))
+            {
+                Assert.IsTrue(joinedPlayer.RootElement.GetProperty("authenticated").GetBoolean());
+            }
+            Assert.IsTrue(server.HasAuthenticatedPlayer("MIXH88"));
+
+            await remoteWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(remoteWs, "{\"type\":\"join\",\"token\":\"MIXH88\",\"role\":\"remote\",\"password\":\"1234\"}", cts.Token);
+            using (var joinedRemote = await ReceiveWsJsonUntilTypeAsync(remoteWs, "joined", cts.Token))
+            {
+                Assert.IsTrue(joinedRemote.RootElement.GetProperty("authenticated").GetBoolean());
+            }
+
+            // 1. Live playVideo from remote must reach authenticated player over WebSocket immediately & fire PlaybackCommandDispatched
+            await SendWsJsonAsync(
+                remoteWs,
+                "{\"type\":\"command\",\"command\":\"playVideo\",\"data\":{\"video\":{\"id\":\"mck01\",\"title\":\"Neu Nhu Ta Chang Con\"},\"from\":\"search\"}}",
+                cts.Token);
+            using (var playerCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("playVideo", playerCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual("mck01", playerCmd.RootElement.GetProperty("data").GetProperty("video").GetProperty("id").GetString());
+            }
+            Assert.IsTrue(dispatchedEvents.Exists(e => e.Token == "MIXH88" && e.Command == "playVideo" && e.Title == "Neu Nhu Ta Chang Con"));
+
+            // 1b. Verify stream-media proxy rejects invalid video ID cleanly with 400
+            using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(server.LocalBaseUrl) };
+            var badStreamResp = await http.GetAsync("/api/youtube/stream-media/bad$id!", cts.Token);
+            Assert.AreEqual(System.Net.HttpStatusCode.BadRequest, badStreamResp.StatusCode);
+            Assert.IsTrue(new ShowCuePlayer.Models.AppSettings().AutoOpenSecondaryOnPlay);
+
+            // 2. Player state_sync must broadcast back to remote cleanly
+            await SendWsJsonAsync(
+                playerWs,
+                "{\"type\":\"state_sync\",\"state\":{\"isPlaying\":true,\"currentVideo\":{\"id\":\"mck01\",\"title\":\"Neu Nhu Ta Chang Con\"}}}",
+                cts.Token);
+            using (var remoteSync = await ReceiveWsJsonUntilTypeAsync(remoteWs, "state_sync", cts.Token))
+            {
+                Assert.IsTrue(remoteSync.RootElement.GetProperty("state").GetProperty("isPlaying").GetBoolean());
+            }
+
+            // 3. Reload race: disconnect player, send playVideo while player is reloading, then reconnect player -> buffered command flushes immediately
+            await playerWs.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "reload", cts.Token);
+            await Task.Delay(120, cts.Token);
+
+            await SendWsJsonAsync(
+                remoteWs,
+                "{\"type\":\"command\",\"command\":\"playVideo\",\"data\":{\"video\":{\"id\":\"mck02\",\"title\":\"Buffered Song\"},\"from\":\"search\"}}",
+                cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(remoteWs, "ack", cts.Token)) { }
+
+            using var reloadedPlayerWs = new System.Net.WebSockets.ClientWebSocket();
+            await reloadedPlayerWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(reloadedPlayerWs, "{\"type\":\"join\",\"token\":\"MIXH88\",\"role\":\"player\",\"password\":\"1234\"}", cts.Token);
+            using (var rejoined = await ReceiveWsJsonUntilTypeAsync(reloadedPlayerWs, "joined", cts.Token))
+            {
+                Assert.IsTrue(rejoined.RootElement.GetProperty("authenticated").GetBoolean());
+            }
+            using (var flushedCmd = await ReceiveWsJsonUntilTypeAsync(reloadedPlayerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("playVideo", flushedCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual("mck02", flushedCmd.RootElement.GetProperty("data").GetProperty("video").GetProperty("id").GetString());
+            }
+
+            await server.DisposeAsync();
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
     private static void PumpCurrentDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();

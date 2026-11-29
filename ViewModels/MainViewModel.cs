@@ -187,6 +187,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         : "📱 0 khách";
     public bool IsEmbeddedServerRunning => _localServer.IsRunning;
     public int EmbeddedServerPort => _localServer.Port;
+    public bool IsKaraokePlayerConnected => !_localServer.IsRunning || _localServer.HasAuthenticatedPlayer(KaraokeSessionId);
     public string EmbeddedServerBadgeText => _localServer.IsRunning
         ? (_localServer.AllowLanAccess
             ? $"LOCAL LAN :{_localServer.Port}"
@@ -247,6 +248,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public event EventHandler? KaraokeToggleOutputRequested;
     public event Action<string>? MixerKaraokeTakeRequested;
     public event Action<string>? SoundEffectHotkeyPressed;
+    /// <summary>Raised when an authorized playback command (playVideo, next, replay, etc.) arrives at the local Karaoke hub.</summary>
+    public event Action<string, string?>? KaraokePlaybackCommandDispatched;
 
     public MainViewModel(
         IServiceProvider services,
@@ -290,6 +293,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         _videoPlayer.OutputStateChanged += OnVideoOutputStateChanged;
         _localServer.RemoteClientsChanged += OnLocalServerRemoteClientsChanged;
+        _localServer.PlaybackCommandDispatched += OnLocalServerPlaybackCommandDispatched;
         Settings.SettingsChanged += OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
@@ -304,6 +308,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var dispatcher = Application.Current?.Dispatcher;
         if (dispatcher is null || dispatcher.HasShutdownStarted) return;
         dispatcher.BeginInvoke(() => ConnectedRemoteCount = remoteCount);
+    }
+
+    private void OnLocalServerPlaybackCommandDispatched(string token, string command, string? videoTitle)
+    {
+        if (!string.Equals(token, KaraokeSessionId?.Trim(), StringComparison.OrdinalIgnoreCase))
+            return;
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
+        dispatcher.BeginInvoke(() => KaraokePlaybackCommandDispatched?.Invoke(command, videoTitle));
     }
 
     private void OnSettingsServiceChanged(object? sender, EventArgs e)
@@ -3768,6 +3781,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _hotkeys.HotkeyPressed -= OnHotkeyPressed;
         _videoPlayer.OutputStateChanged -= OnVideoOutputStateChanged;
         _localServer.RemoteClientsChanged -= OnLocalServerRemoteClientsChanged;
+        _localServer.PlaybackCommandDispatched -= OnLocalServerPlaybackCommandDispatched;
         Settings.SettingsChanged -= OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         foreach (var p in Playlists)

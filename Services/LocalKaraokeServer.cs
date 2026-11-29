@@ -29,7 +29,9 @@ public interface ILocalKaraokeServer : IAsyncDisposable, IDisposable
     void EnsureSessionRegistered(string token, string? password);
     Task<bool> SendCommandAsync(string token, string command, object? data = null, string? password = null);
     int GetRemoteClientCount(string? token);
+    bool HasAuthenticatedPlayer(string? token);
     event Action<string, int>? RemoteClientsChanged;
+    event Action<string, string, string?>? PlaybackCommandDispatched;
 }
 
 /// <summary>
@@ -104,10 +106,19 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
     public int GetRemoteClientCount(string? token)
         => _hub.GetRemoteClientCount(token);
 
+    public bool HasAuthenticatedPlayer(string? token)
+        => _hub.HasAuthenticatedPlayer(token);
+
     public event Action<string, int>? RemoteClientsChanged
     {
         add => _hub.RemoteClientsChanged += value;
         remove => _hub.RemoteClientsChanged -= value;
+    }
+
+    public event Action<string, string, string?>? PlaybackCommandDispatched
+    {
+        add => _hub.PlaybackCommandDispatched += value;
+        remove => _hub.PlaybackCommandDispatched -= value;
     }
 
     public async Task<bool> SendCommandAsync(string token, string command, object? data = null, string? password = null)
@@ -605,6 +616,11 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             return streamInfo is null
                 ? Results.Json(new { error = "Could not find a working stream" }, WebJsonOptions, statusCode: 404)
                 : Results.Json(streamInfo, WebJsonOptions);
+        });
+
+        app.MapGet("/api/youtube/stream-media/{id}", async (string id, HttpContext ctx, CancellationToken ct) =>
+        {
+            await _youtube.ProxyDirectStreamAsync(id, ctx, ct);
         });
 
         app.MapGet("/api/soundcloud/search", async (HttpContext ctx, CancellationToken ct) =>

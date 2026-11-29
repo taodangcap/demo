@@ -1,9 +1,13 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 
 namespace ShowCuePlayer.Services;
@@ -55,6 +59,18 @@ public sealed class YouTubeProxyService : IDisposable
         ["dnlim"] = "đau nhất là lặng im karaoke"
     };
 
+    private const string AndroidVrUserAgent =
+        "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+
+    private static readonly Regex ValidVideoIdRegex = new(@"^[A-Za-z0-9_-]{6,20}$", RegexOptions.Compiled);
+
+    public sealed record ResolvedStreamInfo(
+        string Url,
+        string Title,
+        string Source,
+        string? UserAgent,
+        string MimeType);
+
     private static readonly string[] InvidiousInstances =
     {
         "https://yewtu.be",
@@ -67,6 +83,7 @@ public sealed class YouTubeProxyService : IDisposable
 
     private readonly ILogger<YouTubeProxyService> _logger;
     private readonly HttpClient _http;
+    private readonly HttpClient _streamHttp;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _inFlightLocks = new();
 
@@ -82,6 +99,15 @@ public sealed class YouTubeProxyService : IDisposable
         _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+
+        var streamHandler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.None,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            MaxConnectionsPerServer = 8,
+            ConnectTimeout = TimeSpan.FromSeconds(10)
+        };
+        _streamHttp = new HttpClient(streamHandler) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     public async Task<List<object>> GetSearchSuggestionsAsync(string rawQuery, CancellationToken ct)
@@ -292,33 +318,255 @@ public sealed class YouTubeProxyService : IDisposable
 
     public async Task<object?> GetDirectStreamAsync(string videoId, CancellationToken ct)
     {
-        foreach (var instance in InvidiousInstances)
+        var resolved = await ResolveDirectStreamAsync(videoId, ct);
+        if (resolved is null) return null;
+        return new
         {
-            try
+            url = $"/api/youtube/stream-media/{Uri.EscapeDataString(videoId.Trim())}",
+            directUrl = resolved.Url,
+            title = resolved.Title,
+            source = resolved.Source,
+            mimeType = resolved.MimeType
+        };
+    }
+
+    public async Task<ResolvedStreamInfo?> ResolveDirectStreamAsync(
+        string videoId,
+        CancellationToken ct,
+        bool forceRefresh = false)
+    {
+        var cleanId = videoId?.Trim() ?? string.Empty;
+        if (!ValidVideoIdRegex.IsMatch(cleanId))
+            return null;
+
+        var cacheKey = $"direct-stream:{cleanId}";
+        if (forceRefresh)
+            _cache.TryRemove(cacheKey, out _);
+
+        return await GetOrFetchAsync<ResolvedStreamInfo?>(cacheKey, TimeSpan.FromMinutes(20), async innerCt =>
+        {
+            // Tier 1: Direct YouTube Innertube ANDROID_VR client (fast, muxed MP4, works for embed-blocked videos)
+            var vrStream = await TryResolveViaAndroidVrAsync(cleanId, innerCt);
+            if (vrStream is not null)
+                return vrStream;
+
+            // Tier 2: Optional local yt-dlp executable (next to app binary or on PATH)
+            var ytDlpStream = await TryResolveViaYtDlpAsync(cleanId, innerCt);
+            if (ytDlpStream is not null)
+                return ytDlpStream;
+
+            // Tier 3: Public Invidious instances fallback
+            foreach (var instance in InvidiousInstances)
             {
-                using var resp = await _http.GetAsync($"{instance}/api/v1/videos/{Uri.EscapeDataString(videoId)}", ct);
-                if (!resp.IsSuccessStatusCode) continue;
-                await using var stream = await resp.Content.ReadAsStreamAsync(ct);
-                var doc = await JsonNode.ParseAsync(stream, cancellationToken: ct);
-                if (doc?["formatStreams"] is JsonArray formats && formats.Count > 0)
+                try
                 {
-                    var mp4 = formats.FirstOrDefault(static f => string.Equals(f?["container"]?.GetValue<string?>(), "mp4", StringComparison.OrdinalIgnoreCase))
-                        ?? formats[0];
-                    var streamUrl = mp4?["url"]?.GetValue<string?>();
-                    if (!string.IsNullOrEmpty(streamUrl))
+                    using var instanceCts = CancellationTokenSource.CreateLinkedTokenSource(innerCt);
+                    instanceCts.CancelAfter(TimeSpan.FromSeconds(4));
+                    using var resp = await _http.GetAsync($"{instance}/api/v1/videos/{Uri.EscapeDataString(cleanId)}", instanceCts.Token);
+                    if (!resp.IsSuccessStatusCode) continue;
+                    await using var stream = await resp.Content.ReadAsStreamAsync(instanceCts.Token);
+                    var doc = await JsonNode.ParseAsync(stream, cancellationToken: instanceCts.Token);
+                    if (doc?["formatStreams"] is JsonArray formats && formats.Count > 0)
                     {
-                        return new
+                        var mp4 = formats.FirstOrDefault(static f => string.Equals(f?["container"]?.GetValue<string?>(), "mp4", StringComparison.OrdinalIgnoreCase))
+                            ?? formats[0];
+                        var streamUrl = mp4?["url"]?.GetValue<string?>();
+                        if (!string.IsNullOrEmpty(streamUrl))
                         {
-                            url = streamUrl,
-                            title = doc["title"]?.GetValue<string?>() ?? string.Empty,
-                            instance
-                        };
+                            return new ResolvedStreamInfo(
+                                streamUrl,
+                                doc["title"]?.GetValue<string?>() ?? string.Empty,
+                                $"invidious:{instance}",
+                                null,
+                                "video/mp4");
+                        }
                     }
                 }
+                catch { /* try next instance */ }
             }
-            catch { /* try next instance */ }
+            return null;
+        }, ct);
+    }
+
+    private async Task<ResolvedStreamInfo?> TryResolveViaAndroidVrAsync(string videoId, CancellationToken ct)
+    {
+        try
+        {
+            using var vrCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            vrCts.CancelAfter(TimeSpan.FromSeconds(6));
+            var payload = JsonSerializer.Serialize(new
+            {
+                videoId,
+                contentCheckOk = true,
+                racyCheckOk = true,
+                context = new
+                {
+                    client = new
+                    {
+                        clientName = "ANDROID_VR",
+                        clientVersion = "1.60.19",
+                        deviceMake = "Oculus",
+                        deviceModel = "Quest 3",
+                        osName = "Android",
+                        osVersion = "12L",
+                        androidSdkVersion = 32,
+                        hl = "vi",
+                        gl = "VN"
+                    }
+                }
+            });
+            using var req = new HttpRequestMessage(HttpMethod.Post, "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            };
+            req.Headers.UserAgent.Clear();
+            req.Headers.TryAddWithoutValidation("User-Agent", AndroidVrUserAgent);
+
+            using var resp = await _http.SendAsync(req, vrCts.Token);
+            if (!resp.IsSuccessStatusCode) return null;
+
+            await using var stream = await resp.Content.ReadAsStreamAsync(vrCts.Token);
+            var doc = await JsonNode.ParseAsync(stream, cancellationToken: vrCts.Token);
+            var status = doc?["playabilityStatus"]?["status"]?.GetValue<string?>();
+            if (!string.Equals(status, "OK", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (doc?["streamingData"]?["formats"] is not JsonArray formats || formats.Count == 0)
+                return null;
+
+            // Prefer highest-resolution muxed MP4 with direct URL (e.g. 720p itag 22, then 360p itag 18)
+            JsonNode? best = null;
+            int bestScore = -1;
+            foreach (var f in formats)
+            {
+                var url = f?["url"]?.GetValue<string?>();
+                if (string.IsNullOrWhiteSpace(url)) continue;
+                var mime = f?["mimeType"]?.GetValue<string?>() ?? string.Empty;
+                var height = f?["height"]?.GetValue<int?>() ?? 0;
+                int score = (mime.Contains("video/mp4", StringComparison.OrdinalIgnoreCase) ? 10000 : 0) + height;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = f;
+                }
+            }
+
+            var resolvedUrl = best?["url"]?.GetValue<string?>();
+            if (string.IsNullOrWhiteSpace(resolvedUrl)) return null;
+
+            var title = doc?["videoDetails"]?["title"]?.GetValue<string?>() ?? string.Empty;
+            var mimeType = (best?["mimeType"]?.GetValue<string?>() ?? "video/mp4").Split(';')[0].Trim();
+            return new ResolvedStreamInfo(
+                resolvedUrl,
+                title,
+                "youtubei-vr",
+                AndroidVrUserAgent,
+                string.IsNullOrWhiteSpace(mimeType) ? "video/mp4" : mimeType);
         }
-        return null;
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "ANDROID_VR stream resolution failed for {VideoId}", videoId);
+            return null;
+        }
+    }
+
+    private async Task<ResolvedStreamInfo?> TryResolveViaYtDlpAsync(string videoId, CancellationToken ct)
+    {
+        try
+        {
+            var localExe = Path.Combine(AppContext.BaseDirectory, "yt-dlp.exe");
+            var exePath = File.Exists(localExe) ? localExe : "yt-dlp";
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("--no-playlist");
+            psi.ArgumentList.Add("--no-warnings");
+            psi.ArgumentList.Add("-f");
+            psi.ArgumentList.Add("best[ext=mp4][acodec!=none][vcodec!=none]/best[ext=mp4]/best");
+            psi.ArgumentList.Add("-g");
+            psi.ArgumentList.Add($"https://www.youtube.com/watch?v={videoId}");
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return null;
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(7));
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
+            await proc.WaitForExitAsync(timeoutCts.Token);
+            if (proc.ExitCode != 0) return null;
+
+            var output = (await stdoutTask).Trim();
+            var firstUrl = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .FirstOrDefault(u => u.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(firstUrl)) return null;
+
+            return new ResolvedStreamInfo(firstUrl, string.Empty, "yt-dlp", null, "video/mp4");
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task ProxyDirectStreamAsync(string videoId, HttpContext ctx, CancellationToken ct)
+    {
+        var cleanId = videoId?.Trim() ?? string.Empty;
+        if (!ValidVideoIdRegex.IsMatch(cleanId))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var resolved = await ResolveDirectStreamAsync(cleanId, ct, forceRefresh: attempt > 0);
+            if (resolved is null)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            using var upstreamReq = new HttpRequestMessage(HttpMethod.Get, resolved.Url);
+            if (!string.IsNullOrWhiteSpace(resolved.UserAgent))
+            {
+                upstreamReq.Headers.UserAgent.Clear();
+                upstreamReq.Headers.TryAddWithoutValidation("User-Agent", resolved.UserAgent);
+            }
+            upstreamReq.Headers.TryAddWithoutValidation("Referer", "https://www.youtube.com/");
+
+            if (ctx.Request.Headers.TryGetValue("Range", out var rangeValues) && !string.IsNullOrWhiteSpace(rangeValues))
+                upstreamReq.Headers.TryAddWithoutValidation("Range", rangeValues.ToString());
+
+            using var upstreamResp = await _streamHttp.SendAsync(upstreamReq, HttpCompletionOption.ResponseHeadersRead, ct);
+            if ((upstreamResp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Gone) && attempt == 0)
+            {
+                continue; // Expired cached stream URL — refresh once
+            }
+
+            ctx.Response.StatusCode = (int)upstreamResp.StatusCode;
+            ctx.Response.ContentType = upstreamResp.Content.Headers.ContentType?.ToString() ?? resolved.MimeType;
+            ctx.Response.Headers["Accept-Ranges"] = "bytes";
+            ctx.Response.Headers["Cache-Control"] = "no-store";
+
+            if (upstreamResp.Content.Headers.ContentLength is long contentLen)
+                ctx.Response.ContentLength = contentLen;
+            if (upstreamResp.Content.Headers.ContentRange is ContentRangeHeaderValue contentRange)
+                ctx.Response.Headers["Content-Range"] = contentRange.ToString();
+
+            await using var upstreamStream = await upstreamResp.Content.ReadAsStreamAsync(ct);
+            try
+            {
+                await upstreamStream.CopyToAsync(ctx.Response.Body, 64 * 1024, ct);
+            }
+            catch (OperationCanceledException) { /* client seeked or aborted */ }
+            catch (IOException) { /* client disconnected */ }
+            return;
+        }
     }
 
     public async Task<JsonNode?> SearchSoundCloudAsync(string query, int limit, string clientId, CancellationToken ct)
@@ -683,6 +931,7 @@ public sealed class YouTubeProxyService : IDisposable
     public void Dispose()
     {
         _http.Dispose();
+        _streamHttp.Dispose();
     }
 
     public sealed class VideoDto
