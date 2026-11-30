@@ -108,7 +108,7 @@ public partial class VideoWindow : Window
             _isKaraokePlaying = false;
             try
             {
-                if (_isKaraokePlaying || _isWatchFallbackActive)
+                if (_isWatchFallbackActive)
                     await ApplyKaraokeVolumeAsync();
                 if (e.IsSuccess)
                     await ApplyMarqueeToWebViewAsync();
@@ -1025,9 +1025,34 @@ public partial class VideoWindow : Window
                 "})();");
             _karaokeHooksInstalled = true;
             await ApplyKaraokeAutoNextAsync();
+            // Pre-warm YouTubeWatchWebView in background so the very first Watch Mode song has 0ms WebView2 cold-start delay.
+            _ = PrewarmYouTubeWatchAsync();
         }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
+    }
+
+    private async Task PrewarmYouTubeWatchAsync()
+    {
+        if (_isWindowClosed || _watchHooksInstalled) return;
+        bool gateAcquired = false;
+        try
+        {
+            await _watchInitGate.WaitAsync();
+            gateAcquired = true;
+            if (_isWindowClosed || _watchHooksInstalled) return;
+            await WebView2Performance.EnsureOptimizedAsync(YouTubeWatchWebView);
+            if (_isWindowClosed) return;
+            await EnsureWatchHooksAsync();
+        }
+        catch { /* best-effort pre-warm */ }
+        finally
+        {
+            if (gateAcquired)
+            {
+                try { _watchInitGate.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     private void OnKaraokeWebMessageReceived(
@@ -2289,7 +2314,7 @@ public partial class VideoWindow : Window
                 }
               }, true);
 
-              setInterval(function () {
+              function watchTick() {
                 injectTheaterCss();
                 if (!location.hostname.includes('youtube.com') || !location.pathname.startsWith('/watch')) return;
                 var vid = new URLSearchParams(location.search).get('v') || '';
@@ -2365,7 +2390,16 @@ public partial class VideoWindow : Window
                     }));
                   } catch (_) {}
                 }
-              }, 400);
+              }
+
+              // Inject theater CSS & start autoplay immediately without waiting for the first interval tick.
+              injectTheaterCss();
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function () { injectTheaterCss(); watchTick(); }, { once: true });
+              } else {
+                watchTick();
+              }
+              setInterval(watchTick, 200);
             })();
             """);
 

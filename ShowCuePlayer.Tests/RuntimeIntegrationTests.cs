@@ -1517,9 +1517,19 @@ public sealed class RuntimeIntegrationTests
     [TestMethod]
     public void VideoWindow_PauseKaraokeMedia_DoesNotEchoStopOrPauseWebMessageToAvoidFeedbackLoop()
     {
-        var sourcePath = Path.GetFullPath(
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "Views", "VideoWindow.xaml.cs"));
-        Assert.IsTrue(File.Exists(sourcePath), $"Expected VideoWindow.xaml.cs at {sourcePath}");
+        string? sourcePath = null;
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "Views", "VideoWindow.xaml.cs");
+            if (File.Exists(candidate))
+            {
+                sourcePath = candidate;
+                break;
+            }
+            dir = dir.Parent;
+        }
+        Assert.IsNotNull(sourcePath, $"Expected Views/VideoWindow.xaml.cs above {AppContext.BaseDirectory}");
         var code = File.ReadAllText(sourcePath);
         var start = code.IndexOf("private void PauseKaraokeMedia(", StringComparison.Ordinal);
         var end = code.IndexOf("public void Pause()", StringComparison.Ordinal);
