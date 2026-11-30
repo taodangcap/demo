@@ -994,6 +994,8 @@ public partial class VideoWindow : Window
             core.WebMessageReceived += OnKaraokeWebMessageReceived;
             core.NewWindowRequested -= OnWebViewNewWindowRequested;
             core.NewWindowRequested += OnWebViewNewWindowRequested;
+            core.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
+            core.ContainsFullScreenElementChanged += OnWebViewFullScreenElementChanged;
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
                 "(function(){" +
                 "if(window.self !== window.top) return;" +
@@ -1067,6 +1069,12 @@ public partial class VideoWindow : Window
         if (message.Trim().Equals("ESC", StringComparison.OrdinalIgnoreCase))
         {
             EscapeRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        if (message.Trim().Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
+        {
+            KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null);
             return;
         }
 
@@ -1895,6 +1903,7 @@ public partial class VideoWindow : Window
             {
                 core.WebMessageReceived -= OnKaraokeWebMessageReceived;
                 core.NewWindowRequested -= OnWebViewNewWindowRequested;
+                core.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
                 if (_processFailureHooked)
                     core.ProcessFailed -= OnKaraokeProcessFailed;
             }
@@ -1906,6 +1915,7 @@ public partial class VideoWindow : Window
             {
                 watchCore.WebMessageReceived -= OnWatchWebMessageReceived;
                 watchCore.NewWindowRequested -= OnWebViewNewWindowRequested;
+                watchCore.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
                 watchCore.ProcessFailed -= OnWatchProcessFailed;
             }
         }
@@ -1924,6 +1934,13 @@ public partial class VideoWindow : Window
     {
         // Never allow popups/ads/extension tabs to open unmanaged windows on top of fullscreen TV.
         e.Handled = true;
+    }
+
+    private void OnWebViewFullScreenElementChanged(object? sender, object e)
+    {
+        if (_isWindowClosed) return;
+        // When user clicks YouTube's own [ ] fullscreen button inside Embed or Watch, toggle the real TV output window.
+        Dispatcher.BeginInvoke(() => KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null));
     }
 
     private void OnWatchProcessFailed(
@@ -2184,6 +2201,8 @@ public partial class VideoWindow : Window
         core.WebMessageReceived += OnWatchWebMessageReceived;
         core.NewWindowRequested -= OnWebViewNewWindowRequested;
         core.NewWindowRequested += OnWebViewNewWindowRequested;
+        core.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
+        core.ContainsFullScreenElementChanged += OnWebViewFullScreenElementChanged;
         core.ProcessFailed -= OnWatchProcessFailed;
         core.ProcessFailed += OnWatchProcessFailed;
 
@@ -2251,13 +2270,23 @@ public partial class VideoWindow : Window
                   'html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; }',
                   'ytd-masthead, #masthead-container, #secondary, #below, #related, #comments, #guide, tp-yt-app-drawer, ytd-mini-guide-renderer, ytd-miniplayer, #chat, ytd-merch-shelf-renderer, #cinematics, ytd-popup-container, tp-yt-paper-dialog, .ytp-chrome-top, .ytp-watermark, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-fullscreen-grid-stills-container, .ytp-autonav-endscreen-upnext-container { display: none !important; }',
                   'ytd-app, #content, #page-manager, ytd-watch-flexy, #full-bleed-container, #player-full-bleed-container, #columns, #primary, #primary-inner, #player, #player-container-outer, #player-container-inner, #player-container, #ytd-player { position: static !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; clip-path: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }',
-                  '#movie_player { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; z-index: 2147483000 !important; background: #000 !important; }',
-                  '#movie_player .html5-video-container { position: relative !important; width: 100% !important; height: 100% !important; }',
-                  '#movie_player video.html5-main-video { width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
+                  '#movie_player { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483000 !important; background: #000 !important; }',
+                  '#movie_player .html5-video-container { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; }',
+                  '#movie_player video.html5-main-video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
                 try { window.dispatchEvent(new Event('resize')); } catch (_) {}
               }
+
+              document.addEventListener('click', function (e) {
+                try {
+                  if (e.target && e.target.closest && e.target.closest('.ytp-fullscreen-button, .ytp-size-button')) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    chrome.webview.postMessage('TOGGLE_FULLSCREEN');
+                  }
+                } catch (_) {}
+              }, true);
 
               window.__scpWatchApplyAudio = function () {
                 try {
@@ -2482,6 +2511,12 @@ public partial class VideoWindow : Window
         if (message.Trim().Equals("ESC", StringComparison.OrdinalIgnoreCase))
         {
             EscapeRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        if (message.Trim().Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
+        {
+            KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null);
             return;
         }
 

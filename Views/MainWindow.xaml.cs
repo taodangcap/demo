@@ -767,6 +767,11 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() => OnKaraokeStateChanged(action, title));
             return;
         }
+        if (action is not null && action.Equals("toggleWindowFullscreen", StringComparison.OrdinalIgnoreCase))
+        {
+            BtnKaraokeToggleSecondary_Click(this, new RoutedEventArgs());
+            return;
+        }
         ViewModel?.ApplyKaraokeBridgeState(action, title);
         if (action is not null &&
             (action.Equals("playing", StringComparison.OrdinalIgnoreCase) ||
