@@ -1188,6 +1188,223 @@ public sealed class RuntimeIntegrationTests
         }
     }
 
+    [TestMethod]
+    public void AppSettings_WatchModeGuestModeAndBanner_DefaultsAndValidation()
+    {
+        var settings = new ShowCuePlayer.Models.AppSettings();
+        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
+        Assert.IsTrue(settings.ShowUpNextBannerOnTv);
+        Assert.IsTrue(settings.GuestModeRestrictControls);
+        Assert.AreEqual(3, settings.GuestMaxQueuedSongs);
+
+        settings.YouTubePlaybackMode = "invalid-mode";
+        settings.GuestMaxQueuedSongs = -5;
+        settings.Validate();
+        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
+        Assert.AreEqual(0, settings.GuestMaxQueuedSongs);
+
+        settings.YouTubePlaybackMode = "fallback";
+        settings.GuestMaxQueuedSongs = 99;
+        settings.Validate();
+        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
+        Assert.AreEqual(20, settings.GuestMaxQueuedSongs);
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_GuestModePolicy_EnforcesRestrictionsQuotaAndLiveBroadcast()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-guest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var dbPath = Path.Combine(tempRoot, "guest.db");
+        var db = DatabaseService.CreateForPath(NullLogger<DatabaseService>.Instance, dbPath);
+        await db.InitializeAsync();
+        var repo = new ShowCuePlayer.Database.Repositories.SettingsRepository(
+            db, NullLogger<ShowCuePlayer.Database.Repositories.SettingsRepository>.Instance);
+        using var settingsService = new SettingsService(repo);
+        await settingsService.LoadAsync();
+        settingsService.Current.GuestModeRestrictControls = true;
+        settingsService.Current.GuestMaxQueuedSongs = 2;
+        settingsService.Current.ShowUpNextBannerOnTv = true;
+        settingsService.Current.YouTubePlaybackMode = "Watch";
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath, settingsService);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            server.EnsureSessionRegistered("GUEST1", null);
+
+            using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(server.LocalBaseUrl) };
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(12));
+
+            // 1. Check /api/stage/guest-policy for host vs simulated LAN guest (?guest=1)
+            using (var hostPolicy = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/api/stage/guest-policy", cts.Token)))
+            {
+                Assert.IsTrue(hostPolicy.RootElement.GetProperty("isOperator").GetBoolean());
+                Assert.IsTrue(hostPolicy.RootElement.GetProperty("guestRestrictControls").GetBoolean());
+                Assert.AreEqual(2, hostPolicy.RootElement.GetProperty("maxQueuedPerGuest").GetInt32());
+            }
+            using (var guestPolicy = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/api/stage/guest-policy?guest=1", cts.Token)))
+            {
+                Assert.IsFalse(guestPolicy.RootElement.GetProperty("isOperator").GetBoolean());
+                Assert.IsTrue(guestPolicy.RootElement.GetProperty("guestRestrictControls").GetBoolean());
+                Assert.AreEqual(2, guestPolicy.RootElement.GetProperty("maxQueuedPerGuest").GetInt32());
+            }
+            using (var idleCfg = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/api/stage/idle-config", cts.Token)))
+            {
+                Assert.AreEqual("Watch", idleCfg.RootElement.GetProperty("youtubePlaybackMode").GetString());
+                Assert.IsTrue(idleCfg.RootElement.GetProperty("showUpNextBanner").GetBoolean());
+            }
+
+            // 2. Connect player, host operator, and guest remote via WebSocket
+            using var playerWs = new System.Net.WebSockets.ClientWebSocket();
+            using var hostWs = new System.Net.WebSockets.ClientWebSocket();
+            using var guestWs = new System.Net.WebSockets.ClientWebSocket();
+
+            await playerWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(playerWs, "{\"type\":\"join\",\"token\":\"GUEST1\",\"role\":\"player\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(playerWs, "joined", cts.Token)) { }
+
+            await hostWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(hostWs, "{\"type\":\"join\",\"token\":\"GUEST1\",\"role\":\"remote\"}", cts.Token);
+            using (var joinedHost = await ReceiveWsJsonUntilTypeAsync(hostWs, "joined", cts.Token))
+            {
+                Assert.IsTrue(joinedHost.RootElement.GetProperty("isOperator").GetBoolean());
+            }
+
+            await guestWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws?guest=1"), cts.Token);
+            await SendWsJsonAsync(guestWs, "{\"type\":\"join\",\"token\":\"GUEST1\",\"role\":\"remote\"}", cts.Token);
+            using (var joinedGuest = await ReceiveWsJsonUntilTypeAsync(guestWs, "joined", cts.Token))
+            {
+                Assert.IsFalse(joinedGuest.RootElement.GetProperty("isOperator").GetBoolean());
+                Assert.IsTrue(joinedGuest.RootElement.GetProperty("guestRestrictControls").GetBoolean());
+                Assert.AreEqual(2, joinedGuest.RootElement.GetProperty("maxQueuedPerGuest").GetInt32());
+            }
+
+            // 3. Guest must be blocked from playVideo, next, clearAll (both WS and HTTP)
+            await SendWsJsonAsync(guestWs, "{\"type\":\"command\",\"command\":\"playVideo\",\"data\":{\"video\":{\"id\":\"v1\",\"title\":\"Song 1\"}}}", cts.Token);
+            using (var blocked = await ReceiveWsJsonUntilTypeAsync(guestWs, "error", cts.Token))
+            {
+                Assert.AreEqual("guest_restricted", blocked.RootElement.GetProperty("error").GetString());
+            }
+
+            var httpBlocked = await http.PostAsync(
+                "/api/remote/command?guest=1",
+                new System.Net.Http.StringContent(
+                    "{\"token\":\"GUEST1\",\"command\":\"next\",\"data\":{}}",
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+                cts.Token);
+            Assert.AreEqual(System.Net.HttpStatusCode.Forbidden, httpBlocked.StatusCode);
+
+            // 4. Guest addToSelected IS allowed and reaches player with requestedBy metadata
+            await SendWsJsonAsync(
+                guestWs,
+                "{\"type\":\"command\",\"command\":\"addToSelected\",\"data\":{\"video\":{\"id\":\"s1\",\"title\":\"Bai 1\",\"requestedBy\":\"Ban 5\",\"requestedById\":\"guest-A\"},\"guestId\":\"guest-A\"}}",
+                cts.Token);
+            using (var addCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("addToSelected", addCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual("Ban 5", addCmd.RootElement.GetProperty("data").GetProperty("video").GetProperty("requestedBy").GetString());
+            }
+
+            // 5. Simulate state_sync where guest-A has 1 currently playing song + 2 waiting songs (quota=2 reached) + guest-B has 1 waiting song
+            await SendWsJsonAsync(
+                playerWs,
+                "{\"type\":\"state_sync\",\"state\":{\"currentVideo\":{\"id\":\"s0\",\"title\":\"Dang Hat\",\"requestedBy\":\"Ban 5\",\"requestedById\":\"guest-A\"},\"playlist\":[{\"id\":\"s0\",\"title\":\"Dang Hat\",\"isPlaying\":true,\"requestedById\":\"guest-A\"},{\"id\":\"s1\",\"title\":\"Bai 1\",\"isPlaying\":false,\"requestedById\":\"guest-A\"},{\"id\":\"s2\",\"title\":\"Bai 2\",\"isPlaying\":false,\"requestedById\":\"guest-A\"},{\"id\":\"s3\",\"title\":\"Bai 3\",\"isPlaying\":false,\"requestedById\":\"guest-B\"}]}}",
+                cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(guestWs, "state_sync", cts.Token)) { }
+
+            // 5a. 3rd waiting song from guest-A must hit quota (429 / guest_quota_exceeded)
+            await SendWsJsonAsync(
+                guestWs,
+                "{\"type\":\"command\",\"command\":\"addToSelected\",\"data\":{\"video\":{\"id\":\"s4\",\"title\":\"Bai 4\",\"requestedById\":\"guest-A\"},\"guestId\":\"guest-A\"}}",
+                cts.Token);
+            using (var quotaErr = await ReceiveWsJsonUntilTypeAsync(guestWs, "error", cts.Token))
+            {
+                Assert.AreEqual("guest_quota_exceeded", quotaErr.RootElement.GetProperty("error").GetString());
+            }
+
+            var httpQuotaResp = await http.PostAsync(
+                "/api/remote/command?guest=1",
+                new System.Net.Http.StringContent(
+                    "{\"token\":\"GUEST1\",\"command\":\"addToSelected\",\"data\":{\"video\":{\"id\":\"s4\",\"title\":\"Bai 4\",\"requestedById\":\"guest-A\"},\"guestId\":\"guest-A\"}}",
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+                cts.Token);
+            Assert.AreEqual((System.Net.HttpStatusCode)429, httpQuotaResp.StatusCode);
+
+            // 5b. guest-A CANNOT remove guest-B's song or their own currently playing song
+            await SendWsJsonAsync(
+                guestWs,
+                "{\"type\":\"command\",\"command\":\"removeFromSelected\",\"data\":{\"videoId\":\"s3\",\"guestId\":\"guest-A\"}}",
+                cts.Token);
+            using (var otherErr = await ReceiveWsJsonUntilTypeAsync(guestWs, "error", cts.Token))
+            {
+                Assert.AreEqual("guest_restricted", otherErr.RootElement.GetProperty("error").GetString());
+            }
+
+            await SendWsJsonAsync(
+                guestWs,
+                "{\"type\":\"command\",\"command\":\"removeFromSelected\",\"data\":{\"videoId\":\"s0\",\"guestId\":\"guest-A\"}}",
+                cts.Token);
+            using (var playingErr = await ReceiveWsJsonUntilTypeAsync(guestWs, "error", cts.Token))
+            {
+                Assert.AreEqual("guest_restricted", playingErr.RootElement.GetProperty("error").GetString());
+            }
+
+            // 5c. guest-A CAN remove their own waiting song (s1)
+            await SendWsJsonAsync(
+                guestWs,
+                "{\"type\":\"command\",\"command\":\"removeFromSelected\",\"data\":{\"videoId\":\"s1\",\"guestId\":\"guest-A\"}}",
+                cts.Token);
+            using (var remCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("removeFromSelected", remCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual("s1", remCmd.RootElement.GetProperty("data").GetProperty("videoId").GetString());
+            }
+
+            // 6. Host operator can still execute playVideo freely while Guest Mode is enabled
+            await SendWsJsonAsync(
+                hostWs,
+                "{\"type\":\"command\",\"command\":\"playVideo\",\"data\":{\"video\":{\"id\":\"host1\",\"title\":\"Host Song\"}}}",
+                cts.Token);
+            using (var hostPlayCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("playVideo", hostPlayCmd.RootElement.GetProperty("command").GetString());
+                Assert.AreEqual("host1", hostPlayCmd.RootElement.GetProperty("data").GetProperty("video").GetProperty("id").GetString());
+            }
+
+            // 7. Disabling Guest Mode broadcasts guest_policy_updated live and unlocks guest controls
+            settingsService.Current.GuestModeRestrictControls = false;
+            await server.BroadcastGuestPolicyAsync();
+            using (var policyUpdate = await ReceiveWsJsonUntilTypeAsync(guestWs, "guest_policy_updated", cts.Token))
+            {
+                Assert.IsFalse(policyUpdate.RootElement.GetProperty("guestRestrictControls").GetBoolean());
+            }
+
+            await SendWsJsonAsync(guestWs, "{\"type\":\"command\",\"command\":\"playPause\",\"data\":{}}", cts.Token);
+            using (var unlockedCmd = await ReceiveWsJsonUntilTypeAsync(playerWs, "command", cts.Token))
+            {
+                Assert.AreEqual("playPause", unlockedCmd.RootElement.GetProperty("command").GetString());
+            }
+
+            await server.DisposeAsync();
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
     private static void PumpCurrentDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();

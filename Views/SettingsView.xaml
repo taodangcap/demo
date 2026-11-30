@@ -278,7 +278,7 @@
                                           Content="Tự chiếu Fullscreen ra màn phụ / LED ngay khi mở app"/>
                             </Grid>
 
-                            <Grid Margin="0,0,0,12">
+                            <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="136"/>
                                     <ColumnDefinition Width="*"/>
@@ -288,6 +288,36 @@
                                 <CheckBox Grid.Column="1" IsChecked="{Binding AutoOpenSecondaryOnPlay}"
                                           VerticalAlignment="Center"
                                           Content="Tự bung Fullscreen ra Màn 2 khi bấm Phát bài (1 màn giữ gọn trong PROGRAM)"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Phát YouTube" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <ComboBox Grid.Column="1" Height="32" Style="{StaticResource DarkComboBoxStyle}"
+                                          ItemsSource="{Binding YouTubePlaybackModeOptions}"
+                                          SelectedValuePath="Value" DisplayMemberPath="Label"
+                                          SelectedValue="{Binding YouTubePlaybackMode, Mode=TwoWay}"/>
+                                <Button Grid.Column="2" Content="🔑 Đăng nhập YT" Height="32" Padding="10,0" Margin="6,0,0,0"
+                                        Style="{StaticResource FlatButtonStyle}"
+                                        Click="BtnYouTubeLogin_Click"
+                                        ToolTip="Đăng nhập tài khoản YouTube / YouTube Premium để phát không quảng cáo"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Banner TV" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding ShowUpNextBannerOnTv}"
+                                          VerticalAlignment="Center"
+                                          Content="Hiện thanh 'Bài tiếp theo' &amp; Tên người hát / Bàn trên TV"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,4,0,12"/>
@@ -511,6 +541,35 @@
                                 <TextBox Grid.Column="3" Height="34" Style="{StaticResource SearchBoxStyle}"
                                          Text="{Binding KaraokeSessionPassword, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="Để trống nếu không yêu cầu mã PIN"/>
+                            </Grid>
+
+                            <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,2,0,12"/>
+                            <TextBlock Text="BẢO VỆ PHÒNG HÁT (CHẾ ĐỘ KHÁCH AN TOÀN)" FontSize="11" FontWeight="Bold"
+                                       Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,10"/>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Chế độ Khách" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding GuestModeRestrictControls}"
+                                          VerticalAlignment="Center"
+                                          Content="Điện thoại khách chỉ được tìm &amp; thêm bài (chặn Phát đè / Next / Dừng / Xóa bài khác)"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,14" IsEnabled="{Binding GuestModeRestrictControls}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Giới hạn đặt bài" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <ComboBox Grid.Column="1" Height="32" Style="{StaticResource DarkComboBoxStyle}"
+                                          ItemsSource="{Binding GuestMaxQueuedOptions}"
+                                          SelectedValuePath="Value" DisplayMemberPath="Label"
+                                          SelectedValue="{Binding GuestMaxQueuedSongs, Mode=TwoWay}"/>
                             </Grid>
 
                             <Border Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"

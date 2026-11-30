@@ -74,6 +74,14 @@ public class AppSettings
     public bool AutoFullscreenSecondaryOnStartup { get; set; } = false;
     /// <summary>Tự bung Fullscreen ra màn phụ (M2/LED) khi bấm Phát bài hát (1 màn vẫn giữ gọn trong PROGRAM).</summary>
     public bool AutoOpenSecondaryOnPlay { get; set; } = true;
+    /// <summary>Kiểu phát YouTube trên PROGRAM: Watch (phát trực tiếp trang youtube.com/watch, không bị chặn nhúng) | Fallback (Embed trước, bị chặn mới chuyển Watch).</summary>
+    public string YouTubePlaybackMode { get; set; } = "Watch";
+    /// <summary>Hiện thanh "Bài tiếp theo" + Tên ca sĩ / Số bàn trên màn hình TV.</summary>
+    public bool ShowUpNextBannerOnTv { get; set; } = true;
+    /// <summary>Chế độ Khách an toàn: điện thoại LAN chỉ được chọn bài vào hàng chờ, chặn Phát đè / Next / Dừng / Xóa bài người khác.</summary>
+    public bool GuestModeRestrictControls { get; set; } = true;
+    /// <summary>Số bài tối đa mỗi điện thoại khách được đặt trong hàng chờ cùng lúc (0 = không giới hạn).</summary>
+    public int GuestMaxQueuedSongs { get; set; } = 3;
     /// <summary>Chế độ hiển thị ảnh nền Backdrop: Uniform (Vừa khung) | UniformToFill (Tràn viền).</summary>
     public string EventBackdropStretchMode { get; set; } = "Uniform";
     /// <summary>Tốc độ chữ chạy Marquee: slow | normal | fast.</summary>
@@ -144,6 +152,10 @@ public class AppSettings
         TvIdleTitle = string.IsNullOrWhiteSpace(TvIdleTitle) ? "Chưa có bài hát nào cả" : TvIdleTitle.Trim();
         TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
         TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
+        YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
+            ? "Fallback"
+            : "Watch";
+        GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
         EventBackdropStretchMode = string.Equals(EventBackdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
             ? "UniformToFill"
             : "Uniform";

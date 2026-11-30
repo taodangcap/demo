@@ -30,6 +30,7 @@ public interface ILocalKaraokeServer : IAsyncDisposable, IDisposable
     Task<bool> SendCommandAsync(string token, string command, object? data = null, string? password = null);
     int GetRemoteClientCount(string? token);
     bool HasAuthenticatedPlayer(string? token);
+    Task BroadcastGuestPolicyAsync();
     event Action<string, int>? RemoteClientsChanged;
     event Action<string, string, string?>? PlaybackCommandDispatched;
 }
@@ -98,7 +99,33 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         _settings = settings;
         _webRootPath = webRootPath;
         _effectsPath = effectsPath;
+        _hub.GuestPolicyProvider = BuildGuestPolicy;
     }
+
+    private KaraokeSessionHub.GuestPolicySnapshot BuildGuestPolicy()
+    {
+        var cur = _settings?.Current;
+        return new KaraokeSessionHub.GuestPolicySnapshot(
+            GuestRestrictControls: cur?.GuestModeRestrictControls ?? true,
+            MaxQueuedPerGuest: cur?.GuestMaxQueuedSongs ?? 3,
+            ShowUpNextBanner: cur?.ShowUpNextBannerOnTv ?? true,
+            YouTubePlaybackMode: string.Equals(cur?.YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
+                ? "Fallback"
+                : "Watch");
+    }
+
+    private static bool IsLoopbackOperator(HttpContext ctx)
+    {
+        if (string.Equals(ctx.Request.Query["guest"].FirstOrDefault(), "1", StringComparison.Ordinal))
+            return false;
+        var remoteIp = ctx.Connection.RemoteIpAddress;
+        if (remoteIp is null) return true;
+        if (IPAddress.IsLoopback(remoteIp)) return true;
+        if (remoteIp.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(remoteIp.MapToIPv4())) return true;
+        return false;
+    }
+
+    public Task BroadcastGuestPolicyAsync() => _hub.BroadcastGuestPolicyAsync();
 
     public void EnsureSessionRegistered(string token, string? password)
         => _hub.EnsureSessionRegistered(token, password);
@@ -298,8 +325,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
                 return;
             }
 
+            var isLocalOp = IsLoopbackOperator(context);
             using var ws = await context.WebSockets.AcceptWebSocketAsync();
-            await _hub.HandleWebSocketAsync(ws, app.Lifetime.ApplicationStopping);
+            await _hub.HandleWebSocketAsync(ws, app.Lifetime.ApplicationStopping, isLocalOperator: isLocalOp);
         });
 
         // ── Health & Network info ────────────────────────────────
@@ -345,12 +373,31 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             var version = hasLogo
                 ? $"{File.GetLastWriteTimeUtc(fullLogoPath!).Ticks}-{(uint)StringComparer.OrdinalIgnoreCase.GetHashCode(fullLogoPath!)}"
                 : "0";
+            var policy = BuildGuestPolicy();
             return Results.Json(new
             {
                 title,
                 subtitle,
                 hasCustomLogo = hasLogo,
-                logoUrl = hasLogo ? $"/api/stage/idle-logo?v={version}" : null
+                logoUrl = hasLogo ? $"/api/stage/idle-logo?v={version}" : null,
+                youtubePlaybackMode = policy.YouTubePlaybackMode,
+                showUpNextBanner = policy.ShowUpNextBanner,
+                guestRestrictControls = policy.GuestRestrictControls,
+                maxQueuedPerGuest = policy.MaxQueuedPerGuest
+            }, WebJsonOptions);
+        });
+
+        app.MapGet("/api/stage/guest-policy", (HttpContext ctx) =>
+        {
+            var policy = BuildGuestPolicy();
+            var isOp = IsLoopbackOperator(ctx);
+            return Results.Json(new
+            {
+                isOperator = isOp,
+                guestRestrictControls = policy.GuestRestrictControls,
+                maxQueuedPerGuest = policy.MaxQueuedPerGuest,
+                showUpNextBanner = policy.ShowUpNextBanner,
+                youtubePlaybackMode = policy.YouTubePlaybackMode
             }, WebJsonOptions);
         });
 
@@ -424,11 +471,13 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         {
             var body = await ReadJsonObjectAsync(ctx);
             var headerPwd = ctx.Request.Headers["x-session-password"].FirstOrDefault();
+            var isLocalOp = IsLoopbackOperator(ctx);
             var (status, payload) = await _hub.PostCommandAsync(
                 GetString(body, "token"),
                 GetString(body, "command"),
                 body?["data"]?.DeepClone(),
-                GetString(body, "password") ?? headerPwd);
+                GetString(body, "password") ?? headerPwd,
+                isLocalOperator: isLocalOp);
             return Results.Json(payload, WebJsonOptions, statusCode: status);
         });
 

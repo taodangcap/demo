@@ -43,6 +43,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _tvIdleLogoPath = string.Empty;
     [ObservableProperty] private bool _autoFullscreenSecondaryOnStartup;
     [ObservableProperty] private bool _autoOpenSecondaryOnPlay = true;
+    [ObservableProperty] private string _youTubePlaybackMode = "Watch";
+    [ObservableProperty] private bool _showUpNextBannerOnTv = true;
     [ObservableProperty] private string _emergencySafeSceneImagePath = string.Empty;
     [ObservableProperty] private string _eventBackdropStretchMode = "Uniform";
     [ObservableProperty] private string _eventMarqueeSpeed = "normal";
@@ -52,6 +54,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _useEmbeddedKaraokeServer;
     [ObservableProperty] private int _embeddedKaraokePort = 19191;
     [ObservableProperty] private bool _allowLanRemoteAccess;
+    [ObservableProperty] private bool _guestModeRestrictControls = true;
+    [ObservableProperty] private int _guestMaxQueuedSongs = 3;
     [ObservableProperty] private string _karaokeSessionId = "MIXH88";
     [ObservableProperty] private string _karaokeSessionPassword = "1234";
     [ObservableProperty] private bool _autoOpenKaraokeOnStartup;
@@ -100,6 +104,21 @@ public sealed partial class SettingsViewModel : ObservableObject
         new SettingChoice<int>("Nhanh (0.3 giây)", 300),
         new SettingChoice<int>("Mượt (0.5 giây · mặc định)", 500),
         new SettingChoice<int>("Êm dịu (1.0 giây)", 1000)
+    };
+
+    public IReadOnlyList<SettingChoice<string>> YouTubePlaybackModeOptions { get; } = new[]
+    {
+        new SettingChoice<string>("YouTube gốc (100% không bị chặn nhúng · khuyến nghị)", "Watch"),
+        new SettingChoice<string>("Embed trước, bị chặn mới chuyển YouTube gốc", "Fallback")
+    };
+
+    public IReadOnlyList<SettingChoice<int>> GuestMaxQueuedOptions { get; } = new[]
+    {
+        new SettingChoice<int>("Tối đa 2 bài / điện thoại", 2),
+        new SettingChoice<int>("Tối đa 3 bài / điện thoại (mặc định)", 3),
+        new SettingChoice<int>("Tối đa 5 bài / điện thoại", 5),
+        new SettingChoice<int>("Tối đa 10 bài / điện thoại", 10),
+        new SettingChoice<int>("Không giới hạn số bài", 0)
     };
 
     public double[] CrossfadeOptions { get; } = new double[] { 0, 0.5, 1, 2, 3, 5, 10 };
@@ -154,6 +173,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             TvIdleLogoPath = s.TvIdleLogoPath ?? string.Empty;
             AutoFullscreenSecondaryOnStartup = s.AutoFullscreenSecondaryOnStartup;
             AutoOpenSecondaryOnPlay = s.AutoOpenSecondaryOnPlay;
+            YouTubePlaybackMode = string.Equals(s.YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
+                ? "Fallback"
+                : "Watch";
+            ShowUpNextBannerOnTv = s.ShowUpNextBannerOnTv;
             EmergencySafeSceneImagePath = s.EmergencySafeSceneImagePath ?? string.Empty;
             EventBackdropStretchMode = s.EventBackdropStretchMode;
             EventMarqueeSpeed = s.EventMarqueeSpeed;
@@ -162,6 +185,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             UseEmbeddedKaraokeServer = s.UseEmbeddedKaraokeServer;
             EmbeddedKaraokePort = s.EmbeddedKaraokePort;
             AllowLanRemoteAccess = s.AllowLanRemoteAccess;
+            GuestModeRestrictControls = s.GuestModeRestrictControls;
+            GuestMaxQueuedSongs = s.GuestMaxQueuedSongs is 0 or 2 or 3 or 5 or 10 ? s.GuestMaxQueuedSongs : 3;
             KaraokeSessionId = string.IsNullOrWhiteSpace(s.KaraokeSessionId)
                 ? (string.IsNullOrWhiteSpace(s.KaraokeDefaultSessionId) ? "MIXH88" : s.KaraokeDefaultSessionId)
                 : s.KaraokeSessionId;
@@ -494,6 +519,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
         s.AutoFullscreenSecondaryOnStartup = AutoFullscreenSecondaryOnStartup;
         s.AutoOpenSecondaryOnPlay = AutoOpenSecondaryOnPlay;
+        s.YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
+            ? "Fallback"
+            : "Watch";
+        s.ShowUpNextBannerOnTv = ShowUpNextBannerOnTv;
         s.EmergencySafeSceneImagePath = EmergencySafeSceneImagePath?.Trim() ?? string.Empty;
         s.EventBackdropStretchMode = EventBackdropStretchMode;
         s.EventMarqueeSpeed = EventMarqueeSpeed;
@@ -503,6 +532,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.EmbeddedKaraokePort = Math.Clamp(EmbeddedKaraokePort, 1024, 65535);
         EmbeddedKaraokePort = s.EmbeddedKaraokePort;
         s.AllowLanRemoteAccess = AllowLanRemoteAccess;
+        s.GuestModeRestrictControls = GuestModeRestrictControls;
+        s.GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
         var cleanSession = KaraokeSessionId?.Trim().ToUpperInvariant() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(cleanSession))
         {

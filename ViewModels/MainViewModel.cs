@@ -361,6 +361,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
             }
             _ = ApplyEmbeddedServerSettingAsync(s);
+            if (_localServer.IsRunning)
+                _ = _localServer.BroadcastGuestPolicyAsync();
         }
         if (dispatcher.CheckAccess()) Apply();
         else dispatcher.BeginInvoke(Apply);

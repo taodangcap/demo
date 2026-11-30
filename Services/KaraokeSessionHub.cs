@@ -73,10 +73,22 @@ public sealed class KaraokeSessionHub : IDisposable
         public long Timestamp { get; init; }
     }
 
+    public sealed record GuestPolicySnapshot(
+        bool GuestRestrictControls,
+        int MaxQueuedPerGuest,
+        bool ShowUpNextBanner,
+        string YouTubePlaybackMode);
+
+    public Func<GuestPolicySnapshot>? GuestPolicyProvider { get; set; }
+
+    public GuestPolicySnapshot GetCurrentGuestPolicy()
+        => GuestPolicyProvider?.Invoke() ?? new GuestPolicySnapshot(true, 3, true, "Watch");
+
     private sealed class WsPeer
     {
         public required WebSocket Socket { get; init; }
         public string Role { get; init; } = "remote";
+        public bool IsLocalOperator { get; init; } = true;
         public bool Authenticated { get; set; }
         public string? AuthenticatedPassword { get; set; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
@@ -279,6 +291,15 @@ public sealed class KaraokeSessionHub : IDisposable
         return child is JsonValue scalar ? scalar.ToString() : null;
     }
 
+    private static bool TryReadBool(JsonNode? node, string propertyName)
+    {
+        if (node is not JsonObject obj || !obj.TryGetPropertyValue(propertyName, out var child) || child is null)
+            return false;
+        if (child is JsonValue val && val.TryGetValue<bool>(out var b))
+            return b;
+        return string.Equals(child.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool IsPeerAuthorizedLocked(SessionEntry entry, WsPeer peer)
     {
         var requiredPwd = entry.Password?.Trim() ?? string.Empty;
@@ -286,16 +307,115 @@ public sealed class KaraokeSessionHub : IDisposable
         return peer.Authenticated && string.Equals(peer.AuthenticatedPassword, requiredPwd, StringComparison.Ordinal);
     }
 
+    private static (int StatusCode, string ErrorCode, string Message)? ValidateGuestCommandLocked(
+        SessionEntry entry,
+        bool isLocalOperator,
+        string? command,
+        JsonNode? data,
+        GuestPolicySnapshot policy)
+    {
+        if (isLocalOperator || !policy.GuestRestrictControls)
+            return null;
+
+        var cmd = (command ?? string.Empty).Trim();
+        if (cmd.Equals("addToSelected", StringComparison.OrdinalIgnoreCase))
+        {
+            if (policy.MaxQueuedPerGuest > 0)
+            {
+                var guestId = TryReadString(data?["video"], "requestedById")?.Trim()
+                    ?? TryReadString(data, "guestId")?.Trim()
+                    ?? TryReadString(data, "requestedById")?.Trim()
+                    ?? string.Empty;
+                if (guestId.Length > 0 && entry.State is JsonObject stObj &&
+                    stObj.TryGetPropertyValue("playlist", out var plNode) && plNode is JsonArray plArr)
+                {
+                    var currentId = TryReadString(stObj["currentVideo"], "id")?.Trim();
+                    int guestCount = 0;
+                    foreach (var item in plArr)
+                    {
+                        if (TryReadBool(item, "isPlaying"))
+                            continue;
+                        var itemId = TryReadString(item, "id")?.Trim();
+                        if (!string.IsNullOrEmpty(currentId) && string.Equals(itemId, currentId, StringComparison.Ordinal))
+                            continue;
+                        var owner = TryReadString(item, "requestedById")?.Trim();
+                        if (string.Equals(owner, guestId, StringComparison.Ordinal))
+                            guestCount++;
+                    }
+                    if (guestCount >= policy.MaxQueuedPerGuest)
+                    {
+                        return (429, "guest_quota_exceeded",
+                            $"Bạn đã đặt tối đa {policy.MaxQueuedPerGuest} bài trong hàng chờ · vui lòng đợi hát xong rồi chọn tiếp!");
+                    }
+                }
+            }
+            return null;
+        }
+
+        if (cmd.Equals("removeFromSelected", StringComparison.OrdinalIgnoreCase))
+        {
+            var videoId = TryReadString(data, "videoId")?.Trim() ?? string.Empty;
+            var guestId = TryReadString(data, "guestId")?.Trim()
+                ?? TryReadString(data, "requestedById")?.Trim()
+                ?? string.Empty;
+            if (videoId.Length > 0 && guestId.Length > 0 && entry.State is JsonObject stObj &&
+                stObj.TryGetPropertyValue("playlist", out var plNode) && plNode is JsonArray plArr)
+            {
+                foreach (var item in plArr)
+                {
+                    if (TryReadBool(item, "isPlaying"))
+                        continue;
+                    if (string.Equals(TryReadString(item, "id")?.Trim(), videoId, StringComparison.Ordinal) &&
+                        string.Equals(TryReadString(item, "requestedById")?.Trim(), guestId, StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+                }
+            }
+            return (403, "guest_restricted", "Chế độ Khách chỉ cho phép hủy bài do chính bạn đặt");
+        }
+
+        return (403, "guest_restricted", "Chế độ Khách chỉ cho phép tìm bài và thêm vào hàng chờ");
+    }
+
+    public async Task BroadcastGuestPolicyAsync()
+    {
+        var policy = GetCurrentGuestPolicy();
+        foreach (var entry in _sessions.Values)
+        {
+            List<WsPeer> peers;
+            lock (entry.SyncRoot)
+            {
+                peers = entry.Peers.Where(static p => p.Socket.State == WebSocketState.Open).ToList();
+            }
+            foreach (var peer in peers)
+            {
+                var payload = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    type = "guest_policy_updated",
+                    isOperator = peer.IsLocalOperator,
+                    guestRestrictControls = policy.GuestRestrictControls,
+                    maxQueuedPerGuest = policy.MaxQueuedPerGuest,
+                    showUpNextBanner = policy.ShowUpNextBanner,
+                    youtubePlaybackMode = policy.YouTubePlaybackMode
+                }, JsonOptions);
+                await SendTextSafeAsync(peer.Socket, peer, payload);
+            }
+        }
+    }
+
     public async Task<(int StatusCode, object Payload)> PostCommandAsync(
         string? token,
         string? command,
         JsonNode? data,
-        string? headerOrBodyPassword)
+        string? headerOrBodyPassword,
+        bool isLocalOperator = true)
     {
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
             return (404, new { error = "Session not found" });
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var policy = GetCurrentGuestPolicy();
         PendingCommand cmd;
         List<WsPeer> wsTargets;
         List<TaskCompletionSource<List<PendingCommand>>> waitersToWake = new();
@@ -313,6 +433,9 @@ public sealed class KaraokeSessionHub : IDisposable
                 if (!string.Equals(requiredPwd, suppliedPwd, StringComparison.Ordinal))
                     return (401, new { error = "Yêu cầu mật khẩu để thực hiện lệnh điều khiển" });
             }
+
+            if (ValidateGuestCommandLocked(entry, isLocalOperator, command, data, policy) is { } guestViolation)
+                return (guestViolation.StatusCode, new { error = guestViolation.ErrorCode, message = guestViolation.Message });
 
             cmd = new PendingCommand
             {
@@ -407,7 +530,7 @@ public sealed class KaraokeSessionHub : IDisposable
         }
     }
 
-    public async Task HandleWebSocketAsync(WebSocket ws, CancellationToken serverCt)
+    public async Task HandleWebSocketAsync(WebSocket ws, CancellationToken serverCt, bool isLocalOperator = true)
     {
         SessionEntry? joinedSession = null;
         WsPeer? selfPeer = null;
@@ -508,6 +631,7 @@ public sealed class KaraokeSessionHub : IDisposable
                             {
                                 Socket = ws,
                                 Role = (role ?? "remote").Trim().ToLowerInvariant(),
+                                IsLocalOperator = isLocalOperator,
                                 Authenticated = authenticated,
                                 AuthenticatedPassword = authPwd
                             };
@@ -531,6 +655,7 @@ public sealed class KaraokeSessionHub : IDisposable
                         if (selfPeer.Role == "remote")
                             NotifyRemoteClientsChanged(token);
 
+                        var joinPolicy = GetCurrentGuestPolicy();
                         var joinedPayload = JsonSerializer.SerializeToUtf8Bytes(new
                         {
                             type = "joined",
@@ -540,7 +665,12 @@ public sealed class KaraokeSessionHub : IDisposable
                             requiresPassword = requiresPwd,
                             hasPlayer,
                             hasRemote,
-                            clientCount
+                            clientCount,
+                            isOperator = isLocalOperator,
+                            guestRestrictControls = joinPolicy.GuestRestrictControls,
+                            maxQueuedPerGuest = joinPolicy.MaxQueuedPerGuest,
+                            showUpNextBanner = joinPolicy.ShowUpNextBanner,
+                            youtubePlaybackMode = joinPolicy.YouTubePlaybackMode
                         }, JsonOptions);
                         await SendTextSafeAsync(ws, selfPeer, joinedPayload);
 
@@ -636,6 +766,8 @@ public sealed class KaraokeSessionHub : IDisposable
                         List<TaskCompletionSource<List<PendingCommand>>> waitersToWake = new();
                         List<PendingCommand> waiterPayload = new();
                         bool unauthorized = false;
+                        (int StatusCode, string ErrorCode, string Message)? guestViolation = null;
+                        var cmdPolicy = GetCurrentGuestPolicy();
 
                         lock (joinedSession.SyncRoot)
                         {
@@ -658,7 +790,17 @@ public sealed class KaraokeSessionHub : IDisposable
                                 }
                             }
 
-                            if (unauthorized)
+                            if (!unauthorized)
+                            {
+                                guestViolation = ValidateGuestCommandLocked(
+                                    joinedSession,
+                                    selfPeer.IsLocalOperator,
+                                    TryReadString(msg, "command"),
+                                    msg["data"],
+                                    cmdPolicy);
+                            }
+
+                            if (unauthorized || guestViolation is not null)
                             {
                                 cmd = default!;
                                 otherPeers = new List<WsPeer>();
@@ -703,6 +845,17 @@ public sealed class KaraokeSessionHub : IDisposable
                                 type = "error",
                                 error = "unauthorized",
                                 message = "Yêu cầu mật khẩu để điều khiển"
+                            }, JsonOptions));
+                            continue;
+                        }
+
+                        if (guestViolation is { } gv)
+                        {
+                            await SendTextSafeAsync(ws, selfPeer, JsonSerializer.SerializeToUtf8Bytes(new
+                            {
+                                type = "error",
+                                error = gv.ErrorCode,
+                                message = gv.Message
                             }, JsonOptions));
                             continue;
                         }
