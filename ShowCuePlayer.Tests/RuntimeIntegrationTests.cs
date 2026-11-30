@@ -1192,7 +1192,7 @@ public sealed class RuntimeIntegrationTests
     public void AppSettings_WatchModeGuestModeAndBanner_DefaultsAndValidation()
     {
         var settings = new ShowCuePlayer.Models.AppSettings();
-        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
         Assert.IsTrue(settings.ShowUpNextBannerOnTv);
         Assert.IsTrue(settings.GuestModeRestrictControls);
         Assert.AreEqual(3, settings.GuestMaxQueuedSongs);
@@ -1200,13 +1200,13 @@ public sealed class RuntimeIntegrationTests
         settings.YouTubePlaybackMode = "invalid-mode";
         settings.GuestMaxQueuedSongs = -5;
         settings.Validate();
-        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
         Assert.AreEqual(0, settings.GuestMaxQueuedSongs);
 
-        settings.YouTubePlaybackMode = "fallback";
+        settings.YouTubePlaybackMode = "watch";
         settings.GuestMaxQueuedSongs = 99;
         settings.Validate();
-        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
         Assert.AreEqual(20, settings.GuestMaxQueuedSongs);
     }
 

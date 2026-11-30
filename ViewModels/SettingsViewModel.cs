@@ -43,7 +43,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _tvIdleLogoPath = string.Empty;
     [ObservableProperty] private bool _autoFullscreenSecondaryOnStartup;
     [ObservableProperty] private bool _autoOpenSecondaryOnPlay = true;
-    [ObservableProperty] private string _youTubePlaybackMode = "Watch";
+    [ObservableProperty] private string _youTubePlaybackMode = "Fallback";
     [ObservableProperty] private bool _showUpNextBannerOnTv = true;
     [ObservableProperty] private string _emergencySafeSceneImagePath = string.Empty;
     [ObservableProperty] private string _eventBackdropStretchMode = "Uniform";
@@ -108,8 +108,8 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public IReadOnlyList<SettingChoice<string>> YouTubePlaybackModeOptions { get; } = new[]
     {
-        new SettingChoice<string>("YouTube gốc (100% không bị chặn nhúng · khuyến nghị)", "Watch"),
-        new SettingChoice<string>("Embed trước, bị chặn mới chuyển YouTube gốc", "Fallback")
+        new SettingChoice<string>("Thông minh: Nhúng trước (ít quảng cáo) · tự vượt chặn", "Fallback"),
+        new SettingChoice<string>("Luôn YouTube gốc (0% chặn nhúng · nên đăng nhập YT Premium)", "Watch")
     };
 
     public IReadOnlyList<SettingChoice<int>> GuestMaxQueuedOptions { get; } = new[]

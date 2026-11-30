@@ -82,7 +82,7 @@ public sealed class KaraokeSessionHub : IDisposable
     public Func<GuestPolicySnapshot>? GuestPolicyProvider { get; set; }
 
     public GuestPolicySnapshot GetCurrentGuestPolicy()
-        => GuestPolicyProvider?.Invoke() ?? new GuestPolicySnapshot(true, 3, true, "Watch");
+        => GuestPolicyProvider?.Invoke() ?? new GuestPolicySnapshot(true, 3, true, "Fallback");
 
     private sealed class WsPeer
     {

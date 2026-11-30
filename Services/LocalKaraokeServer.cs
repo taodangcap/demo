@@ -109,9 +109,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             GuestRestrictControls: cur?.GuestModeRestrictControls ?? true,
             MaxQueuedPerGuest: cur?.GuestMaxQueuedSongs ?? 3,
             ShowUpNextBanner: cur?.ShowUpNextBannerOnTv ?? true,
-            YouTubePlaybackMode: string.Equals(cur?.YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
-                ? "Fallback"
-                : "Watch");
+            YouTubePlaybackMode: string.Equals(cur?.YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
+                ? "Watch"
+                : "Fallback");
     }
 
     private static bool IsLoopbackOperator(HttpContext ctx)

@@ -33,6 +33,7 @@ public partial class VideoWindow : Window
     private bool _watchHooksInstalled;
     private bool _isWatchFallbackActive;
     private bool _watchHiddenForOverlay;
+    private bool _karaokeHiddenForWatch;
     private string? _activeWatchVideoId;
     private string _activeWatchTitle = string.Empty;
     private string _watchBannerJson = string.Empty;
@@ -554,6 +555,7 @@ public partial class VideoWindow : Window
     public bool IsKaraokeSessionActive
         => KaraokeWebView.Visibility == Visibility.Visible
            || _karaokeHiddenForOverlay
+           || _karaokeHiddenForWatch
            || _isKaraokeNavigating
            || _isWatchFallbackActive
            || _watchHiddenForOverlay;
@@ -615,13 +617,18 @@ public partial class VideoWindow : Window
         if (_karaokeHiddenForOverlay)
         {
             _karaokeHiddenForOverlay = false;
-            KaraokeWebView.Visibility = Visibility.Visible;
+            if (!_karaokeHiddenForWatch && !_isWatchFallbackActive)
+                KaraokeWebView.Visibility = Visibility.Visible;
         }
         if (_watchHiddenForOverlay)
         {
             _watchHiddenForOverlay = false;
             if (_isWatchFallbackActive)
+            {
+                KaraokeWebView.Visibility = Visibility.Collapsed;
+                _karaokeHiddenForWatch = true;
                 YouTubeWatchWebView.Visibility = Visibility.Visible;
+            }
         }
         SyncMarqueeOverlayVisibility();
         _ = ApplyMarqueeToWebViewAsync();
@@ -716,7 +723,7 @@ public partial class VideoWindow : Window
             Player.Pause();
             _isLocalMediaPlaying = false;
         }
-        if (KaraokeWebView.Visibility == Visibility.Visible)
+        if (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible)
             PauseKaraokeMedia();
     }
 
@@ -739,7 +746,7 @@ public partial class VideoWindow : Window
             _resumeMediaAfterFreeze = _isLocalMediaPlaying && Player.Visibility == Visibility.Visible;
             _resumeImageAfterFreeze = _isImageActive && _imageTimer.IsEnabled;
             _resumeKaraokeAfterFreeze = (_isKaraokePlaying || _isKaraokeNavigating) &&
-                                         KaraokeWebView.Visibility == Visibility.Visible;
+                                         (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible);
 
             if (_resumeMediaAfterFreeze)
             {
@@ -767,7 +774,7 @@ public partial class VideoWindow : Window
         }
         if (_resumeImageAfterFreeze && _isImageActive)
             StartImageClock();
-        if (_resumeKaraokeAfterFreeze && KaraokeWebView.Visibility == Visibility.Visible)
+        if (_resumeKaraokeAfterFreeze && (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible))
             ResumeKaraokeMedia();
 
         _resumeMediaAfterFreeze = false;
@@ -864,7 +871,7 @@ public partial class VideoWindow : Window
             _isImageActive = false;
             HideImages();
             IdlePanel.Visibility = Visibility.Collapsed;
-            StopYouTubeWatch();
+            StopYouTubeWatch(restoreKaraokeView: false);
 
             // Env GPU + chống throttle khi màn OUTPUT không focus (mượt hơn, gần USB)
             await WebView2Performance.EnsureOptimizedAsync(KaraokeWebView);
@@ -1090,6 +1097,7 @@ public partial class VideoWindow : Window
         if (action.Equals("paused", StringComparison.OrdinalIgnoreCase) ||
             action.Equals("pause", StringComparison.OrdinalIgnoreCase))
         {
+            if (_isWatchFallbackActive) return;
             _resumeKaraokeAfterFreeze = false;
             PauseKaraokeMedia();
             return;
@@ -1102,6 +1110,7 @@ public partial class VideoWindow : Window
             action.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
             action.Equals("empty", StringComparison.OrdinalIgnoreCase))
         {
+            if (_isWatchFallbackActive) return;
             _resumeKaraokeAfterFreeze = false;
             PauseKaraokeMedia(resetPosition: true);
         }
@@ -1291,11 +1300,12 @@ public partial class VideoWindow : Window
 
     public void HideKaraoke()
     {
-        StopYouTubeWatch();
+        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
         _karaokeHiddenForOverlay = false;
+        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1342,6 +1352,7 @@ public partial class VideoWindow : Window
             }
         }
 
+        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         KaraokeWebView.Visibility = Visibility.Collapsed;
         _isKaraokePlaying = false;
@@ -1574,11 +1585,12 @@ public partial class VideoWindow : Window
         CancelFreezeWithoutResume();
         StopImageTimer();
         _isImageActive = false;
-        StopYouTubeWatch();
+        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
         _karaokeHiddenForOverlay = false;
+        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1600,6 +1612,7 @@ public partial class VideoWindow : Window
 
     private void PlayImage(string filePath)
     {
+        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
@@ -1928,6 +1941,18 @@ public partial class VideoWindow : Window
         _watchReportedPlaying = false;
         core.IsMuted = _karaokeMuted;
 
+        // Collapse KaraokeWebView's Win32 HWND so it NEVER overlaps YouTubeWatchWebView
+        // in airspace/DWM thumbnail preview (its CoreWebView2/JS/WebSocket stay 100% alive).
+        if (KaraokeWebView.Visibility == Visibility.Visible)
+        {
+            _karaokeHiddenForWatch = true;
+            KaraokeWebView.Visibility = Visibility.Collapsed;
+        }
+        else if (_karaokeHiddenForOverlay)
+        {
+            _karaokeHiddenForWatch = true;
+        }
+
         if (HasBlockingAirspaceOverlay())
         {
             _watchHiddenForOverlay = true;
@@ -1937,6 +1962,8 @@ public partial class VideoWindow : Window
         {
             _watchHiddenForOverlay = false;
             YouTubeWatchWebView.Visibility = Visibility.Visible;
+            ScheduleProgramLayout();
+            YouTubeWatchWebView.UpdateLayout();
         }
         SyncMarqueeOverlayVisibility();
 
@@ -1948,10 +1975,12 @@ public partial class VideoWindow : Window
         catch { /* ignore */ }
     }
 
-    private void StopYouTubeWatch()
+    private void StopYouTubeWatch(bool restoreKaraokeView = true)
     {
+        var wasHiddenForWatch = _karaokeHiddenForWatch;
         _isWatchFallbackActive = false;
         _watchHiddenForOverlay = false;
+        _karaokeHiddenForWatch = false;
         _activeWatchVideoId = null;
         _activeWatchTitle = string.Empty;
         _watchReportedPlaying = false;
@@ -1966,6 +1995,20 @@ public partial class VideoWindow : Window
             }
         }
         catch { /* ignore */ }
+
+        if (restoreKaraokeView && wasHiddenForWatch)
+        {
+            if (HasBlockingAirspaceOverlay())
+            {
+                _karaokeHiddenForOverlay = true;
+            }
+            else
+            {
+                KaraokeWebView.Visibility = Visibility.Visible;
+                ScheduleProgramLayout();
+                KaraokeWebView.UpdateLayout();
+            }
+        }
         SyncMarqueeOverlayVisibility();
     }
 
@@ -2000,12 +2043,14 @@ public partial class VideoWindow : Window
                 style.id = '__scpYtWatchStyle';
                 style.textContent = [
                   'html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; }',
-                  'ytd-masthead, #masthead-container, #secondary, #below, #related, #comments, #guide, tp-yt-app-drawer, ytd-mini-guide-renderer, #chat, ytd-merch-shelf-renderer, #cinematics, .ytp-chrome-top, .ytp-watermark, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-fullscreen-grid-stills-container { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }',
-                  'ytd-app, ytd-watch-flexy, #page-manager, #columns, #primary, #primary-inner, #player, #player-container-outer, #player-container-inner, #player-container, #ytd-player, #movie_player, .html5-video-player, .html5-video-container { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; min-width: 100vw !important; min-height: 100vh !important; margin: 0 !important; padding: 0 !important; background: #000 !important; }',
-                  '#movie_player, .html5-video-player { z-index: 9999 !important; }',
-                  'video.html5-main-video { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; background: #000 !important; }'
+                  'ytd-masthead, #masthead-container, #secondary, #below, #related, #comments, #guide, tp-yt-app-drawer, ytd-mini-guide-renderer, ytd-miniplayer, #chat, ytd-merch-shelf-renderer, #cinematics, ytd-popup-container, tp-yt-paper-dialog, .ytp-chrome-top, .ytp-watermark, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-fullscreen-grid-stills-container { display: none !important; }',
+                  'ytd-app, #content, #page-manager, ytd-watch-flexy, #full-bleed-container, #player-full-bleed-container, #columns, #primary, #primary-inner, #player, #player-container-outer, #player-container-inner, #player-container, #ytd-player { position: static !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; clip-path: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }',
+                  '#movie_player { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; z-index: 2147483000 !important; background: #000 !important; }',
+                  '#movie_player .html5-video-container { position: relative !important; width: 100% !important; height: 100% !important; }',
+                  '#movie_player video.html5-main-video { width: 100vw !important; height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
+                try { window.dispatchEvent(new Event('resize')); } catch (_) {}
               }
 
               window.__scpWatchApplyAudio = function () {
@@ -2071,6 +2116,7 @@ public partial class VideoWindow : Window
                   autoPlayTriedForId = vid;
                   endedForId = null;
                   window.__scpWatchApplyAudio();
+                  try { window.dispatchEvent(new Event('resize')); } catch (_) {}
                   if (v.paused) v.play().catch(function () {});
                 }
 
