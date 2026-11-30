@@ -1514,6 +1514,24 @@ public sealed class RuntimeIntegrationTests
         }
     }
 
+    [TestMethod]
+    public void VideoWindow_PauseKaraokeMedia_DoesNotEchoStopOrPauseWebMessageToAvoidFeedbackLoop()
+    {
+        var sourcePath = Path.GetFullPath(
+            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "Views", "VideoWindow.xaml.cs"));
+        Assert.IsTrue(File.Exists(sourcePath), $"Expected VideoWindow.xaml.cs at {sourcePath}");
+        var code = File.ReadAllText(sourcePath);
+        var start = code.IndexOf("private void PauseKaraokeMedia(", StringComparison.Ordinal);
+        var end = code.IndexOf("public void Pause()", StringComparison.Ordinal);
+        Assert.IsTrue(start > 0 && end > start);
+        var rawBody = code.Substring(start, end - start);
+        var codeOnly = System.Text.RegularExpressions.Regex.Replace(rawBody, @"//[^\r\n]*", string.Empty);
+        Assert.IsFalse(
+            codeOnly.Contains("PostWebMessageAsJson(", StringComparison.Ordinal) ||
+            codeOnly.Contains("PostMessage(", StringComparison.Ordinal),
+            "PauseKaraokeMedia and ResumeKaraokeMedia must NEVER post stop/pause/play messages back to KaraokeWebView (causes infinite stop <-> idle feedback loop).");
+    }
+
     private static void PumpCurrentDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();

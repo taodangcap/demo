@@ -1481,17 +1481,10 @@ public partial class VideoWindow : Window
             if (core is null) return;
             // Core-level mute also covers cross-origin YouTube/SoundCloud iframes,
             // which cannot be reached through document.querySelectorAll.
+            // IMPORTANT: Never PostWebMessageAsJson("stop"/"pause") from here — ApplyKaraokePlaybackAction
+            // invokes PauseKaraokeMedia in response to page "ready"/"idle"/"paused" events, so posting
+            // back to the page creates an infinite stop <-> idle feedback loop that kills playback!
             core.IsMuted = true;
-            if (!_isWatchFallbackActive)
-            {
-                try
-                {
-                    core.PostWebMessageAsJson(resetPosition
-                        ? "{\"type\":\"karaoke\",\"action\":\"stop\"}"
-                        : "{\"type\":\"karaoke\",\"action\":\"pause\"}");
-                }
-                catch { /* ignore */ }
-            }
             var reset = resetPosition
                 ? "try{media.currentTime=0;}catch(_){}"
                 : string.Empty;
@@ -1528,11 +1521,6 @@ public partial class VideoWindow : Window
             var value = _karaokeVolume.ToString(System.Globalization.CultureInfo.InvariantCulture);
             var muted = _karaokeMuted ? "true" : "false";
             core.IsMuted = _karaokeMuted;
-            try
-            {
-                core.PostWebMessageAsJson("{\"type\":\"karaoke\",\"action\":\"play\"}");
-            }
-            catch { /* ignore */ }
             _ = core.ExecuteScriptAsync(
                 $"document.querySelectorAll('video,audio').forEach(media=>{{media.muted={muted};media.volume={value};media.play().catch(()=>{{}});}});");
             _isKaraokePlaying = true;
