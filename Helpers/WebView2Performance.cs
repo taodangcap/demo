@@ -13,8 +13,19 @@ public static class WebView2Performance
 {
     private static CoreWebView2Environment? _outputEnv;
     private static string? _activeUserDataFolder;
+    private static bool _usingFallbackUserDataFolder;
     private static readonly SemaphoreSlim EnvLock = new(1, 1);
     private static readonly ConditionalWeakTable<CoreWebView2, object> ConfiguredCores = new();
+    private static readonly object LiveCoresLock = new();
+    private static readonly List<WeakReference<CoreWebView2>> LiveCores = new();
+    private static TaskCompletionSource<CoreWebView2Profile> _firstProfileTcs =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>
+    /// True when the shared WebView2-Output user data folder was locked by another process and
+    /// this session fell back to a process-isolated folder (extensions/cookies won't persist to the main profile).
+    /// </summary>
+    public static bool IsUsingFallbackUserDataFolder => _usingFallbackUserDataFolder;
 
     /// <summary>
     /// Flags chống throttle + ưu tiên GPU decode/raster — quan trọng cho màn OUTPUT không focus.
@@ -38,7 +49,10 @@ public static class WebView2Performance
         {
             if (_outputEnv is not null) return _outputEnv;
 
-            var options = new CoreWebView2EnvironmentOptions(BrowserArgs);
+            var options = new CoreWebView2EnvironmentOptions(BrowserArgs)
+            {
+                AreBrowserExtensionsEnabled = true
+            };
             string baseFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ShowCuePlayer");
@@ -54,6 +68,7 @@ public static class WebView2Performance
                     userDataFolder: primaryUserData,
                     options: options).ConfigureAwait(true);
                 _activeUserDataFolder = primaryUserData;
+                _usingFallbackUserDataFolder = false;
             }
             catch (Exception)
             {
@@ -65,6 +80,7 @@ public static class WebView2Performance
                     userDataFolder: fallbackUserData,
                     options: options).ConfigureAwait(true);
                 _activeUserDataFolder = fallbackUserData;
+                _usingFallbackUserDataFolder = true;
             }
 
             return _outputEnv;
@@ -73,6 +89,134 @@ public static class WebView2Performance
         {
             EnvLock.Release();
         }
+    }
+
+    /// <summary>Register a live CoreWebView2 so Settings/maintenance can access its shared Profile safely.</summary>
+    public static void RegisterLiveCore(CoreWebView2? core)
+    {
+        if (core is null) return;
+        CoreWebView2Profile? profile = null;
+        try { profile = core.Profile; } catch { return; }
+        if (profile is null) return;
+
+        lock (LiveCoresLock)
+        {
+            for (int i = LiveCores.Count - 1; i >= 0; i--)
+            {
+                if (!LiveCores[i].TryGetTarget(out var existing))
+                {
+                    LiveCores.RemoveAt(i);
+                    continue;
+                }
+                if (ReferenceEquals(existing, core))
+                    return;
+            }
+            LiveCores.Add(new WeakReference<CoreWebView2>(core));
+            _firstProfileTcs.TrySetResult(profile);
+        }
+    }
+
+    /// <summary>
+    /// Resolve a live CoreWebView2Profile from active app WebViews (Operator / Player) without spawning hidden windows.
+    /// </summary>
+    public static async Task<CoreWebView2Profile?> GetSharedProfileAsync(
+        TimeSpan? waitTimeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (TryGetLiveProfile(out var live))
+            return live;
+
+        var timeout = waitTimeout ?? TimeSpan.FromSeconds(5);
+        if (timeout <= TimeSpan.Zero)
+            return null;
+
+        Task<CoreWebView2Profile> waitTask;
+        lock (LiveCoresLock)
+        {
+            if (TryGetLiveProfileLocked(out live))
+                return live;
+            waitTask = _firstProfileTcs.Task;
+        }
+
+        try
+        {
+            using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var delayTask = Task.Delay(timeout, delayCts.Token);
+            var finished = await Task.WhenAny(waitTask, delayTask).ConfigureAwait(true);
+            if (ReferenceEquals(finished, waitTask))
+            {
+                delayCts.Cancel();
+                return TryGetLiveProfile(out var fresh) ? fresh : await waitTask.ConfigureAwait(true);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { /* ignore */ }
+
+        return TryGetLiveProfile(out var fallback) ? fallback : null;
+    }
+
+    private static bool TryGetLiveProfile(out CoreWebView2Profile? profile)
+    {
+        try
+        {
+            var mainWin = System.Windows.Application.Current?.MainWindow as ShowCuePlayer.MainWindow;
+            if (mainWin?.OperatorControlWebViewCore is { } opCore)
+            {
+                try
+                {
+                    if (opCore.Profile is { } opProfile)
+                    {
+                        profile = opProfile;
+                        return true;
+                    }
+                }
+                catch { /* disposed */ }
+            }
+            if (mainWin?.ViewModel?.VideoPlayer.OutputWindow?.PlayerWebView?.CoreWebView2 is { } playerCore)
+            {
+                try
+                {
+                    if (playerCore.Profile is { } playerProfile)
+                    {
+                        profile = playerProfile;
+                        return true;
+                    }
+                }
+                catch { /* disposed */ }
+            }
+        }
+        catch { /* headless / test host without WPF Application */ }
+
+        lock (LiveCoresLock)
+        {
+            return TryGetLiveProfileLocked(out profile);
+        }
+    }
+
+    private static bool TryGetLiveProfileLocked(out CoreWebView2Profile? profile)
+    {
+        for (int i = LiveCores.Count - 1; i >= 0; i--)
+        {
+            if (!LiveCores[i].TryGetTarget(out var core))
+            {
+                LiveCores.RemoveAt(i);
+                continue;
+            }
+            try
+            {
+                if (core.Profile is { } candidate)
+                {
+                    profile = candidate;
+                    return true;
+                }
+            }
+            catch
+            {
+                LiveCores.RemoveAt(i);
+            }
+        }
+        profile = null;
+        return false;
     }
 
     /// <summary>Apply once after CoreWebView2 is ready — UI chrome off, hardware path on.</summary>
@@ -96,22 +240,20 @@ public static class WebView2Performance
         }
         catch { /* older runtime */ }
 
+        RegisterLiveCore(core);
+
         if (!ConfiguredCores.TryGetValue(core, out _))
         {
             ConfiguredCores.Add(core, new object());
             try
             {
-                core.AddWebResourceRequestedFilter("https://*.youtube.com/*", CoreWebView2WebResourceContext.All);
-                core.AddWebResourceRequestedFilter("https://*.youtube-nocookie.com/*", CoreWebView2WebResourceContext.All);
+                // Intercept ONLY googlevideo.com so normal YouTube assets never stall on synchronous UI-thread IPC.
                 core.AddWebResourceRequestedFilter("https://*.googlevideo.com/*", CoreWebView2WebResourceContext.All);
-
                 core.WebResourceRequested += OnWebResourceRequested;
             }
             catch { /* ignore */ }
+            try { core.IsMuted = false; } catch { /* ignore */ }
         }
-
-        try { core.IsMuted = false; }
-        catch { /* ignore */ }
     }
 
     private static void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)

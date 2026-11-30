@@ -12,6 +12,13 @@ namespace ShowCuePlayer.ViewModels;
 
 public sealed record SettingChoice<T>(string Label, T Value);
 
+public sealed partial class WebViewExtensionItem : ObservableObject
+{
+    public string Id { get; init; } = string.Empty;
+    public string Name { get; init; } = string.Empty;
+    [ObservableProperty] private bool _isEnabled = true;
+}
+
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly ISettingsService _settings;
@@ -69,6 +76,14 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _defaultImportFolder = string.Empty;
     [ObservableProperty] private HotkeyBindingItem? _capturingItem;
     [ObservableProperty] private string _systemActionStatus = string.Empty;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsExtensionIdle))]
+    private bool _isExtensionBusy;
+    public bool IsExtensionIdle => !IsExtensionBusy;
+    [ObservableProperty] private string _extensionStatus = string.Empty;
+    [ObservableProperty] private bool _hasInstalledExtensions;
+
+    public ObservableCollection<WebViewExtensionItem> InstalledExtensions { get; } = new();
 
     public string EmbeddedServerStatusText => _localServer?.IsRunning == true
         ? (_localServer.AllowLanAccess
@@ -173,9 +188,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             TvIdleLogoPath = s.TvIdleLogoPath ?? string.Empty;
             AutoFullscreenSecondaryOnStartup = s.AutoFullscreenSecondaryOnStartup;
             AutoOpenSecondaryOnPlay = s.AutoOpenSecondaryOnPlay;
-            YouTubePlaybackMode = string.Equals(s.YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
-                ? "Fallback"
-                : "Watch";
+            YouTubePlaybackMode = string.Equals(s.YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
+                ? "Watch"
+                : "Fallback";
             ShowUpNextBannerOnTv = s.ShowUpNextBannerOnTv;
             EmergencySafeSceneImagePath = s.EmergencySafeSceneImagePath ?? string.Empty;
             EventBackdropStretchMode = s.EventBackdropStretchMode;
@@ -519,9 +534,9 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
         s.AutoFullscreenSecondaryOnStartup = AutoFullscreenSecondaryOnStartup;
         s.AutoOpenSecondaryOnPlay = AutoOpenSecondaryOnPlay;
-        s.YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Fallback", StringComparison.OrdinalIgnoreCase)
-            ? "Fallback"
-            : "Watch";
+        s.YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
+            ? "Watch"
+            : "Fallback";
         s.ShowUpNextBannerOnTv = ShowUpNextBannerOnTv;
         s.EmergencySafeSceneImagePath = EmergencySafeSceneImagePath?.Trim() ?? string.Empty;
         s.EventBackdropStretchMode = EventBackdropStretchMode;
@@ -605,4 +620,194 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private void ClearEmergencySafeSceneImage()
         => EmergencySafeSceneImagePath = string.Empty;
+
+    [RelayCommand]
+    private async Task RefreshExtensionsAsync()
+    {
+        if (IsExtensionBusy) return;
+        IsExtensionBusy = true;
+        try
+        {
+            var items = await WebViewExtensionService.GetInstalledExtensionsAsync();
+            InstalledExtensions.Clear();
+            foreach (var ext in items)
+            {
+                InstalledExtensions.Add(new WebViewExtensionItem
+                {
+                    Id = ext.Id,
+                    Name = ext.Name,
+                    IsEnabled = ext.IsEnabled
+                });
+            }
+            HasInstalledExtensions = InstalledExtensions.Count > 0;
+            if (WebView2Performance.IsUsingFallbackUserDataFolder)
+            {
+                ExtensionStatus = "⚠ Phiên WebView2 đang chạy profile tạm (do tiến trình cũ khóa thư mục) · đóng hết app rồi mở lại để lưu extension vĩnh viễn.";
+            }
+            else if (InstalledExtensions.Count == 0)
+            {
+                ExtensionStatus = "Chưa cài extension nào · bấm 'Cài uBlock Origin Lite' để chặn quảng cáo YouTube trong WebView2.";
+            }
+            else
+            {
+                var enabledCount = InstalledExtensions.Count(x => x.IsEnabled);
+                ExtensionStatus = $"✓ Đang có {InstalledExtensions.Count} extension ({enabledCount} đang bật) · tự động nạp mỗi lần mở app.";
+            }
+        }
+        catch (Exception ex)
+        {
+            ExtensionStatus = $"⚠ Không đọc được danh sách extension: {ex.Message}";
+        }
+        finally
+        {
+            IsExtensionBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task InstallUBOLiteAsync()
+    {
+        if (IsExtensionBusy) return;
+        IsExtensionBusy = true;
+        ExtensionStatus = "Đang chuẩn bị tải uBlock Origin Lite (MV3)…";
+        try
+        {
+            var progress = new Progress<string>(msg => ExtensionStatus = msg);
+            var (ext, tag) = await WebViewExtensionService.InstallUBOLiteFromGitHubAsync(progress);
+            IsExtensionBusy = false;
+            await RefreshExtensionsAsync();
+            ReloadActiveOutputAfterExtensionChange();
+            ExtensionStatus = $"✓ Đã cài & bật {ext.Name} ({tag}) ở chế độ Optimal · đã tự tải lại màn PROGRAM!";
+        }
+        catch (Exception ex)
+        {
+            ExtensionStatus = $"⚠ Cài uBlock Origin Lite thất bại: {ex.Message}";
+        }
+        finally
+        {
+            IsExtensionBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task AddExtensionFromFolderAsync()
+    {
+        if (IsExtensionBusy) return;
+        var dlg = new System.Windows.Forms.FolderBrowserDialog
+        {
+            Description = "Chọn thư mục Extension đã giải nén (có chứa manifest.json)",
+            UseDescriptionForTitle = true
+        };
+        if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dlg.SelectedPath))
+            return;
+
+        await InstallExtensionFromPathAsync(dlg.SelectedPath);
+    }
+
+    [RelayCommand]
+    private async Task AddExtensionFromZipAsync()
+    {
+        if (IsExtensionBusy) return;
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Chọn file .zip Extension (MV3, VD: uBOLite_*.chromium.mv3.zip)",
+            Filter = "Gói Extension (*.zip)|*.zip|Tất cả file|*.*"
+        };
+        if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.FileName))
+            return;
+
+        await InstallExtensionFromPathAsync(dlg.FileName);
+    }
+
+    private async Task InstallExtensionFromPathAsync(string sourcePath)
+    {
+        IsExtensionBusy = true;
+        ExtensionStatus = "Đang sao chép & nạp extension vào WebView2…";
+        try
+        {
+            var ext = await WebViewExtensionService.InstallFromFolderOrZipAsync(sourcePath);
+            IsExtensionBusy = false;
+            await RefreshExtensionsAsync();
+            ReloadActiveOutputAfterExtensionChange();
+            ExtensionStatus = $"✓ Đã cài & bật '{ext.Name}' · lưu vĩnh viễn trong WebView2.";
+        }
+        catch (Exception ex)
+        {
+            ExtensionStatus = $"⚠ Không thể cài extension: {ex.Message}";
+        }
+        finally
+        {
+            IsExtensionBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task ToggleExtensionAsync(WebViewExtensionItem? item)
+    {
+        if (item is null || IsExtensionBusy) return;
+        IsExtensionBusy = true;
+        try
+        {
+            var ok = await WebViewExtensionService.SetExtensionEnabledAsync(item.Id, item.IsEnabled);
+            if (ok)
+            {
+                ReloadActiveOutputAfterExtensionChange();
+                ExtensionStatus = item.IsEnabled
+                    ? $"✓ Đã bật '{item.Name}' · áp dụng ngay trên màn PROGRAM."
+                    : $"✓ Đã tạm tắt '{item.Name}'.";
+            }
+            else
+            {
+                item.IsEnabled = !item.IsEnabled;
+                ExtensionStatus = "⚠ Không tìm thấy extension trong profile hiện tại.";
+            }
+        }
+        catch (Exception ex)
+        {
+            item.IsEnabled = !item.IsEnabled;
+            ExtensionStatus = $"⚠ Không đổi được trạng thái: {ex.Message}";
+        }
+        finally
+        {
+            IsExtensionBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveExtensionAsync(WebViewExtensionItem? item)
+    {
+        if (item is null || IsExtensionBusy) return;
+        IsExtensionBusy = true;
+        try
+        {
+            var removedName = item.Name;
+            var ok = await WebViewExtensionService.RemoveExtensionAsync(item.Id);
+            IsExtensionBusy = false;
+            await RefreshExtensionsAsync();
+            if (ok)
+            {
+                ReloadActiveOutputAfterExtensionChange();
+                ExtensionStatus = $"✓ Đã gỡ '{removedName}'.";
+            }
+        }
+        catch (Exception ex)
+        {
+            ExtensionStatus = $"⚠ Không gỡ được extension: {ex.Message}";
+        }
+        finally
+        {
+            IsExtensionBusy = false;
+        }
+    }
+
+    private static void ReloadActiveOutputAfterExtensionChange()
+    {
+        try
+        {
+            var mainWin = System.Windows.Application.Current?.MainWindow as ShowCuePlayer.MainWindow;
+            var output = mainWin?.ViewModel?.VideoPlayer.OutputWindow;
+            output?.ReloadActiveMediaForExtensions();
+        }
+        catch { /* best effort */ }
+    }
 }

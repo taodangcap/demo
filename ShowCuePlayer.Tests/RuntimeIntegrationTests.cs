@@ -1405,6 +1405,115 @@ public sealed class RuntimeIntegrationTests
         }
     }
 
+    [TestMethod]
+    public void WebViewExtensionService_PrepareExtensionFolder_ExtractsZipResolvesLocalePromotesHostPermissionsAndBlocksZipSlip()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-ext-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var managedRoot = Path.Combine(tempDir, "ManagedExtensions");
+            var goodZip = Path.Combine(tempDir, "uBOLite_test.chromium.mv3.zip");
+            using (var archive = System.IO.Compression.ZipFile.Open(goodZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var manifestEntry = archive.CreateEntry("uBOLite/manifest.json");
+                using (var w = new StreamWriter(manifestEntry.Open()))
+                {
+                    w.Write("""
+                        {
+                          "manifest_version": 3,
+                          "name": "__MSG_extName__",
+                          "default_locale": "en",
+                          "version": "2025.728.1406",
+                          "permissions": ["declarativeNetRequest", "scripting", "storage"],
+                          "optional_host_permissions": ["<all_urls>"]
+                        }
+                        """);
+                }
+                var localeEntry = archive.CreateEntry("uBOLite/_locales/en/messages.json");
+                using (var w = new StreamWriter(localeEntry.Open()))
+                {
+                    w.Write("""{"extName":{"message":"uBlock Origin Lite"}}""");
+                }
+            }
+
+            var prepared = WebViewExtensionService.PrepareExtensionFolder(goodZip, managedRoot);
+            Assert.AreEqual("uBlock Origin Lite", prepared.Name);
+            Assert.AreEqual("2025.728.1406", prepared.Version);
+            Assert.AreEqual(3, prepared.ManifestVersion);
+            Assert.IsTrue(prepared.PromotedHostPermissions, "Headless WebView2 must promote optional <all_urls> into host_permissions for Optimal mode.");
+            Assert.IsTrue(File.Exists(Path.Combine(prepared.FolderPath, "manifest.json")));
+
+            var updatedManifest = File.ReadAllText(Path.Combine(prepared.FolderPath, "manifest.json"));
+            Assert.IsTrue(updatedManifest.Contains("\"host_permissions\"", StringComparison.Ordinal));
+            Assert.IsTrue(updatedManifest.Contains("<all_urls>", StringComparison.Ordinal));
+
+            // Zip Slip attack must be rejected cleanly
+            var evilZip = Path.Combine(tempDir, "evil.zip");
+            using (var archive = System.IO.Compression.ZipFile.Open(evilZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                var entry = archive.CreateEntry("../../outside.txt");
+                using var w = new StreamWriter(entry.Open());
+                w.Write("pwn");
+            }
+            Assert.ThrowsException<InvalidOperationException>(() =>
+                WebViewExtensionService.PrepareExtensionFolder(evilZip, managedRoot));
+
+            // Release asset parser must select chromium.mv3.zip over firefox/safari assets
+            const string sampleReleaseJson = """
+                {
+                  "tag_name": "uBOLite_2025.728.1406",
+                  "assets": [
+                    { "name": "uBOLite_2025.728.1406.firefox.mv3.xpi", "browser_download_url": "https://example.invalid/firefox.xpi" },
+                    { "name": "uBOLite_2025.728.1406.chromium.mv3.zip", "browser_download_url": "https://example.invalid/chromium.mv3.zip" }
+                  ]
+                }
+                """;
+            var parsed = WebViewExtensionService.ParseUBOLiteReleaseAsset(sampleReleaseJson);
+            Assert.AreEqual("uBOLite_2025.728.1406", parsed.TagName);
+            Assert.AreEqual("https://example.invalid/chromium.mv3.zip", parsed.DownloadUrl);
+            Assert.AreEqual("uBOLite_2025.728.1406.chromium.mv3.zip", parsed.AssetName);
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [TestMethod]
+    public async Task SettingsViewModel_DefaultsYouTubeModeToFallback_AndExposesExtensionIdleState()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-svm-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var dbPath = Path.Combine(tempDir, "svm.db");
+        var db = DatabaseService.CreateForPath(NullLogger<DatabaseService>.Instance, dbPath);
+        await db.InitializeAsync();
+        var repo = new ShowCuePlayer.Database.Repositories.SettingsRepository(
+            db, NullLogger<ShowCuePlayer.Database.Repositories.SettingsRepository>.Instance);
+        using var stSvc = new SettingsService(repo);
+        using var audio = new ShowCuePlayer.AudioEngine.BassAudioEngine(
+            NullLogger<ShowCuePlayer.AudioEngine.BassAudioEngine>.Instance);
+        try
+        {
+            await stSvc.LoadAsync();
+            var vm = new ShowCuePlayer.ViewModels.SettingsViewModel(stSvc, audio);
+            Assert.AreEqual("Fallback", vm.YouTubePlaybackMode);
+            Assert.IsTrue(vm.IsExtensionIdle);
+            vm.IsExtensionBusy = true;
+            Assert.IsFalse(vm.IsExtensionIdle);
+            vm.IsExtensionBusy = false;
+            Assert.IsTrue(vm.IsExtensionIdle);
+
+            await vm.SaveCommand.ExecuteAsync(null);
+            Assert.AreEqual("Fallback", stSvc.Current.YouTubePlaybackMode);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static void PumpCurrentDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();

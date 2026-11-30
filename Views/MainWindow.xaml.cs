@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     /// <summary>Mirror panel Preview (view) từ HWND OUTPUT — mượt hơn WebView CapturePreview.</summary>
     private readonly WindowHwndCaptureService _windowMirror = new();
     private CancellationTokenSource? _karaokeOnlyCaptureCts;
+    private IntPtr _karaokeOnlyDwmSourceHwnd;
     private readonly SemaphoreSlim _karaokeOutputGate = new(1, 1);
     private readonly Dictionary<string, int> _soundEffectHandles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Models.KaraokeSoundEffect> _soundEffectPlaybackModels = new(StringComparer.OrdinalIgnoreCase);
@@ -124,8 +125,9 @@ public partial class MainWindow : Window
 
         KaraokeOnlyProgramDwmHost.ThumbnailFailed += (_, _) =>
         {
-            if (ViewModel?.IsKaraokeOutputOn == true && _karaokeOnlyCaptureCts is null)
-                Dispatcher.BeginInvoke(RefreshKaraokeOnlyProgramPreview);
+            _karaokeOnlyDwmSourceHwnd = IntPtr.Zero;
+            if (ViewModel?.IsKaraokeOutputOn == true && !_isClosing)
+                Dispatcher.BeginInvoke(() => RefreshKaraokeOnlyProgramPreviewCore(forceRestart: true));
         };
 
         this.Loaded += MainWindow_Loaded;
@@ -444,7 +446,28 @@ public partial class MainWindow : Window
                     KaraokeOnlyControlWebView.CoreWebView2.Navigate(target);
                 }
                 else
-                    KaraokeOnlyControlWebView.Source = remote;
+                {
+                    // Never assign .Source before EnsureOptimizedAsync completes — doing so creates a default
+                    // environment without AreBrowserExtensionsEnabled / BrowserArgs and causes mismatch crashes.
+                    _ = EnsureOperatorWebViewAndNavigateAsync(target);
+                }
+            }
+        }
+        catch { /* ignore */ }
+    }
+
+    private async Task EnsureOperatorWebViewAndNavigateAsync(string targetUrl)
+    {
+        try
+        {
+            if (_isClosing) return;
+            await Helpers.WebView2Performance.EnsureOptimizedAsync(KaraokeOnlyControlWebView);
+            if (_isClosing) return;
+            if (KaraokeOnlyControlWebView.CoreWebView2 is { } core &&
+                string.Equals(_lastNavigatedRemoteUrl, targetUrl, StringComparison.Ordinal))
+            {
+                core.IsMuted = true;
+                core.Navigate(targetUrl);
             }
         }
         catch { /* ignore */ }
@@ -926,16 +949,31 @@ public partial class MainWindow : Window
             : $"{(int)time.TotalMinutes}:{time.Seconds:00}";
     }
 
-    private void RefreshKaraokeOnlyProgramPreview()
+    private void RefreshKaraokeOnlyProgramPreview() => RefreshKaraokeOnlyProgramPreviewCore(forceRestart: false);
+
+    private void RefreshKaraokeOnlyProgramPreviewCore(bool forceRestart)
     {
-        StopKaraokeOnlyProgramPreview();
         var output = ViewModel?.VideoPlayer.OutputWindow;
         if (ViewModel?.IsKaraokeOutputOn != true || output?.IsLoaded != true)
         {
+            StopKaraokeOnlyProgramPreview();
             KaraokeOnlyProgramPlaceholder.Visibility = Visibility.Visible;
             return;
         }
 
+        var currentHwnd = new WindowInteropHelper(output).Handle;
+        if (!forceRestart
+            && currentHwnd != IntPtr.Zero
+            && currentHwnd == _karaokeOnlyDwmSourceHwnd
+            && KaraokeOnlyProgramDwmHost.Visibility == Visibility.Visible
+            && KaraokeOnlyProgramDwmHost.HasThumbnail)
+        {
+            KaraokeOnlyProgramPlaceholder.Visibility = Visibility.Collapsed;
+            KaraokeOnlyProgramDwmHost.UpdateThumbnailProperties();
+            return;
+        }
+
+        StopKaraokeOnlyProgramPreview();
         var captureSession = new CancellationTokenSource();
         _karaokeOnlyCaptureCts = captureSession;
         KaraokeOnlyProgramPlaceholder.Visibility = Visibility.Collapsed;
@@ -974,10 +1012,13 @@ public partial class MainWindow : Window
 
                 if (KaraokeOnlyProgramDwmHost.HasThumbnail)
                 {
+                    _karaokeOnlyDwmSourceHwnd = hwnd;
                     KaraokeOnlyProgramCaptureImage.Source = null;
                     KaraokeOnlyProgramCaptureImage.Visibility = Visibility.Collapsed;
                     KaraokeOnlyProgramPlaceholder.Visibility = Visibility.Collapsed;
                     _windowMirror.Stop();
+                    if (ReferenceEquals(_karaokeOnlyCaptureCts, captureSession))
+                        _karaokeOnlyCaptureCts = null;
                     return;
                 }
 
@@ -1042,7 +1083,7 @@ public partial class MainWindow : Window
 
         var panelWidth = KaraokeOnlyProgramFrame.ActualWidth;
         _windowMirror.MaxWidth = (int)Math.Clamp(panelWidth > 40 ? panelWidth : 640, 480, 1280);
-        _windowMirror.IntervalMs = 33;
+        _windowMirror.IntervalMs = 66;
         _windowMirror.Start(hwnd, frame =>
         {
             if (frame is not null && IsKaraokeOnlyProgramCaptureCurrent(output, captureSession))
@@ -1052,6 +1093,7 @@ public partial class MainWindow : Window
 
     private void StopKaraokeOnlyProgramPreview()
     {
+        _karaokeOnlyDwmSourceHwnd = IntPtr.Zero;
         var captureSession = _karaokeOnlyCaptureCts;
         _karaokeOnlyCaptureCts = null;
         captureSession?.Cancel();

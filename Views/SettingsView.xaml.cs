@@ -12,6 +12,11 @@ public partial class SettingsView : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        Loaded += async (_, _) =>
+        {
+            if (Vm is not null)
+                await Vm.RefreshExtensionsCommand.ExecuteAsync(null);
+        };
     }
 
     private void TitleBar_MouseDown(object sender, MouseButtonEventArgs e)

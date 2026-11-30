@@ -321,6 +321,68 @@
                             </Grid>
 
                             <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,4,0,12"/>
+                            <TextBlock Text="CHẶN QUẢNG CÁO &amp; EXTENSION TRÌNH DUYỆT (WEBVIEW2 MV3)" FontSize="11" FontWeight="Bold"
+                                       Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,8"/>
+                            <TextBlock Text="Cài trực tiếp tiện ích uBlock Origin Lite (Manifest V3) vào lõi trình duyệt WebView2 — tự động chặn quảng cáo YouTube ở cả chế độ Nhúng lẫn YouTube gốc."
+                                       Foreground="{StaticResource TextMutedBrush}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                            <WrapPanel Margin="0,0,0,8" Orientation="Horizontal">
+                                <Button Content="🛡 Cài / Cập nhật uBlock Origin Lite (1-Click)"
+                                        Height="32" Padding="12,0" Margin="0,0,6,6"
+                                        Background="{StaticResource AccentPrimaryBrush}" Foreground="White"
+                                        FontWeight="SemiBold" BorderThickness="0" Cursor="Hand"
+                                        IsEnabled="{Binding IsExtensionIdle}"
+                                        Command="{Binding InstallUBOLiteCommand}"
+                                        ToolTip="Tự động tải bản uBlock Origin Lite MV3 mới nhất từ GitHub chính thức và bật chế độ Optimal cho YouTube"/>
+                                <Button Content="📁 Thư mục…" Height="32" Padding="10,0" Margin="0,0,6,6"
+                                        Style="{StaticResource FlatButtonStyle}"
+                                        IsEnabled="{Binding IsExtensionIdle}"
+                                        Command="{Binding AddExtensionFromFolderCommand}"
+                                        ToolTip="Thêm tiện ích đã giải nén (chứa manifest.json)"/>
+                                <Button Content="📦 File .zip…" Height="32" Padding="10,0" Margin="0,0,6,6"
+                                        Style="{StaticResource FlatButtonStyle}"
+                                        IsEnabled="{Binding IsExtensionIdle}"
+                                        Command="{Binding AddExtensionFromZipCommand}"
+                                        ToolTip="Thêm gói tiện ích dạng .zip (VD: uBOLite_*.chromium.mv3.zip)"/>
+                                <Button Content="↻" Height="32" Width="34" Margin="0,0,0,6"
+                                        Style="{StaticResource FlatButtonStyle}"
+                                        IsEnabled="{Binding IsExtensionIdle}"
+                                        Command="{Binding RefreshExtensionsCommand}"
+                                        ToolTip="Tải lại danh sách tiện ích đã cài"/>
+                            </WrapPanel>
+
+                            <TextBlock Text="{Binding ExtensionStatus}"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,8"/>
+
+                            <ItemsControl ItemsSource="{Binding InstalledExtensions}" Margin="0,0,0,8">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#18FFFFFF" CornerRadius="6" Padding="10,6" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Name}" Foreground="White"
+                                                           FontWeight="SemiBold" FontSize="12.5"
+                                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <CheckBox Grid.Column="1" Content="Bật" IsChecked="{Binding IsEnabled, Mode=TwoWay}"
+                                                          VerticalAlignment="Center" Margin="10,0,10,0"
+                                                          Command="{Binding DataContext.ToggleExtensionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                          CommandParameter="{Binding}"/>
+                                                <Button Grid.Column="2" Content="Gỡ" Height="26" Padding="10,0"
+                                                        Style="{StaticResource FlatButtonStyle}"
+                                                        Command="{Binding DataContext.RemoveExtensionCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}"/>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,4,0,12"/>
                             <TextBlock Text="CHỮ CHẠY SỰ KIỆN (LIVE MARQUEE)" FontSize="11" FontWeight="Bold"
                                        Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,10"/>
 
