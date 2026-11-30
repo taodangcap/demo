@@ -1,6 +1,6 @@
 #define MyAppName "7zyx Media"
 #ifndef MyAppVersion
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.2.1"
 #endif
 #define MyAppPublisher "7zyx Media"
 #define MyAppExeName "ShowCuePlayer.exe"
