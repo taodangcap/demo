@@ -128,9 +128,6 @@
             <wv2:WebView2 x:Name="KaraokeWebView"
                           Visibility="Collapsed"
                           DefaultBackgroundColor="Black"/>
-            <wv2:WebView2 x:Name="YouTubeWatchWebView"
-                          Visibility="Collapsed"
-                          DefaultBackgroundColor="Black"/>
             <Border x:Name="WebViewInteractionBlocker"
                     Background="Transparent"
                     IsHitTestVisible="True"

@@ -231,6 +231,18 @@
                                         Command="{Binding ClearTvIdleLogoCommand}" Margin="6,0,0,0"/>
                             </Grid>
 
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Mã QR màn chờ" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding ShowStandbyQr}"
+                                          VerticalAlignment="Center"
+                                          Content="Hiện mã QR kết nối trên màn chờ TV khi chưa có bài hát"/>
+                            </Grid>
+
                             <Rectangle Height="1" Fill="{StaticResource BorderSubtleBrush}" Margin="0,4,0,12"/>
                             <TextBlock Text="ẢNH NỀN SỰ KIỆN (BACKDROP) &amp; MÀN CHIẾU" FontSize="11" FontWeight="Bold"
                                        Foreground="{StaticResource AccentPrimaryBrush}" Margin="0,0,0,10"/>
@@ -294,18 +306,31 @@
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="136"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="Phát YouTube" Foreground="{StaticResource TextSecondaryBrush}"
                                            VerticalAlignment="Center" FontSize="13"/>
-                                <ComboBox Grid.Column="1" Height="32" Style="{StaticResource DarkComboBoxStyle}"
-                                          ItemsSource="{Binding YouTubePlaybackModeOptions}"
-                                          SelectedValuePath="Value" DisplayMemberPath="Label"
-                                          SelectedValue="{Binding YouTubePlaybackMode, Mode=TwoWay}"/>
-                                <Button Grid.Column="2" Content="🔑 Đăng nhập YT" Height="32" Padding="10,0" Margin="6,0,0,0"
-                                        Style="{StaticResource FlatButtonStyle}"
-                                        Click="BtnYouTubeLogin_Click"
-                                        ToolTip="Đăng nhập tài khoản YouTube / YouTube Premium để phát không quảng cáo"/>
+                                <Border Grid.Column="1" Background="#122230" BorderBrush="#264E6E" BorderThickness="1"
+                                        CornerRadius="6" Padding="10,7" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Ellipse Width="8" Height="8" Fill="#22C55E" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                        <TextBlock Text="YouTube Embed 1920×1080 · uBlock Origin Lite MV3"
+                                                   Foreground="#E2F1FF" FontSize="12.5" FontWeight="SemiBold"
+                                                   VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="136"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Preview PROGRAM" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding UseCapturePreviewFallback}"
+                                          VerticalAlignment="Center"
+                                          Content="Chụp trực tiếp Preview (Sửa khung xem trước bị xám / mờ)"
+                                          ToolTip="Dùng PrintWindow chụp trực tiếp khung hình PROGRAM (Bgr32, 640px) thay DWM thumbnail nếu driver GPU làm preview bị xám hoặc mờ"/>
                             </Grid>
 
                             <Grid Margin="0,0,0,12">
@@ -621,7 +646,7 @@
                                           Content="Điện thoại khách chỉ được tìm &amp; thêm bài (chặn Phát đè / Next / Dừng / Xóa bài khác)"/>
                             </Grid>
 
-                            <Grid Margin="0,0,0,14" IsEnabled="{Binding GuestModeRestrictControls}">
+                            <Grid Margin="0,0,0,12" IsEnabled="{Binding GuestModeRestrictControls}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="140"/>
                                     <ColumnDefinition Width="*"/>
@@ -634,20 +659,60 @@
                                           SelectedValue="{Binding GuestMaxQueuedSongs, Mode=TwoWay}"/>
                             </Grid>
 
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Thứ tự hàng chờ" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <ComboBox Grid.Column="1" Height="32" Style="{StaticResource DarkComboBoxStyle}"
+                                          ItemsSource="{Binding QueueModeOptions}"
+                                          SelectedValuePath="Value" DisplayMemberPath="Label"
+                                          SelectedValue="{Binding QueueMode, Mode=TwoWay}"/>
+                            </Grid>
+
                             <Border Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
                                     BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
-                                <DockPanel>
-                                    <Button DockPanel.Dock="Right" Content="🔄 Khôi phục Player" Height="32" Padding="12,0"
-                                            Style="{StaticResource FlatButtonStyle}"
-                                            Command="{Binding RecoverKaraokePlayerCommand}"
-                                            ToolTip="Tải lại WebView2 màn hình TV mà không mất hàng chờ của khách"/>
-                                    <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                        <TextBlock Text="Sức khỏe hệ thống (Health Check)" Foreground="{StaticResource TextPrimaryBrush}"
-                                                   FontSize="12" FontWeight="SemiBold"/>
-                                        <TextBlock Text="{Binding HealthCheckSummary}"
-                                                   Foreground="#67E8A4" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                    </StackPanel>
-                                </DockPanel>
+                                <StackPanel>
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="🔄 Khôi phục Player" Height="32" Padding="12,0"
+                                                Style="{StaticResource FlatButtonStyle}"
+                                                Command="{Binding RecoverKaraokePlayerCommand}"
+                                                ToolTip="Tải lại WebView2 màn hình TV mà không mất hàng chờ của khách"/>
+                                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                            <TextBlock Text="Sức khỏe hệ thống (Health Check)" Foreground="{StaticResource TextPrimaryBrush}"
+                                                       FontSize="12" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding HealthCheckSummary}"
+                                                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <ItemsControl ItemsSource="{Binding HealthCheckIndicators}" Margin="0,6,0,0">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{Binding BadgeBackground}"
+                                                        BorderBrush="{Binding BadgeBorderBrush}"
+                                                        BorderThickness="1" CornerRadius="6"
+                                                        Padding="9,5" Margin="0,6,6,0"
+                                                        ToolTip="{Binding StatusText}">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Ellipse Width="8" Height="8" Fill="{Binding DotBrush}"
+                                                                 VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <TextBlock Text="{Binding Label}"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   FontSize="11.5" FontWeight="SemiBold"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
                             </Border>
 
                             <Border Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"

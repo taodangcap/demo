@@ -2,57 +2,79 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- ═══════════════════════════════════════════ -->
-    <!--           BASE DARK PALETTE (OBS)          -->
+    <!--     STAGE OBSIDIAN ELEVATION LAYERS         -->
     <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="BgDeepColor">#1C1C1C</Color>
-    <Color x:Key="BgBaseColor">#222222</Color>
-    <Color x:Key="BgPanelColor">#2B2B2B</Color>
-    <Color x:Key="BgCardColor">#333333</Color>
-    <Color x:Key="BgElevatedColor">#444444</Color>
+    <Color x:Key="BgDeepColor">#121417</Color>
+    <Color x:Key="BgBaseColor">#181B20</Color>
+    <Color x:Key="BgPanelColor">#1F242B</Color>
+    <Color x:Key="BgCardColor">#272D36</Color>
+    <Color x:Key="BgElevatedColor">#2E3540</Color>
+
+    <Color x:Key="SurfaceCanvasColor">#121417</Color>
+    <Color x:Key="SurfaceHeaderColor">#181B20</Color>
+    <Color x:Key="SurfacePanelColor">#1F242B</Color>
+    <Color x:Key="SurfaceCardColor">#272D36</Color>
 
     <!-- ═══════════════════════════════════════════ -->
-    <!--           BORDER COLORS                    -->
+    <!--               CRISP BORDERS                 -->
     <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="BorderSubtleColor">#3C3C3C</Color>
-    <Color x:Key="BorderDefaultColor">#4E4E4E</Color>
-    <Color x:Key="BorderStrongColor">#666666</Color>
+    <Color x:Key="BorderSubtleColor">#2E3540</Color>
+    <Color x:Key="BorderDefaultColor">#38414E</Color>
+    <Color x:Key="BorderStrongColor">#485364</Color>
 
     <!-- ═══════════════════════════════════════════ -->
-    <!--           TEXT COLORS (high contrast)      -->
+    <!--         TEXT COLORS (HIGH CONTRAST)         -->
     <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="TextPrimaryColor">#F5F5F5</Color>
-    <Color x:Key="TextSecondaryColor">#C8C8C8</Color>
-    <Color x:Key="TextMutedColor">#A0A0A0</Color>
+    <Color x:Key="TextPrimaryColor">#F4F6F9</Color>
+    <Color x:Key="TextSecondaryColor">#B4BDC9</Color>
+    <Color x:Key="TextMutedColor">#7D8796</Color>
 
     <!-- ═══════════════════════════════════════════ -->
-    <!--           ACCENT / BRAND (OBS Blue)        -->
+    <!--       COBALT BLUE & SEMANTIC ACCENTS        -->
     <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="AccentPrimaryColor">#2478C8</Color>
-    <Color x:Key="AccentSubtleColor">#223344</Color>
+    <Color x:Key="AccentPrimaryColor">#2563EB</Color>
+    <Color x:Key="AccentHoverColor">#3B82F6</Color>
+    <Color x:Key="AccentPressedColor">#1D4ED8</Color>
+    <Color x:Key="AccentSubtleColor">#1C2E4A</Color>
+
+    <!-- On-Air / Ready / Live Emerald -->
+    <Color x:Key="PlayingGreenColor">#10B981</Color>
+    <Color x:Key="LiveEmeraldColor">#10B981</Color>
+    <Color x:Key="LiveEmeraldSubtleColor">#102B22</Color>
+    <Color x:Key="LiveEmeraldBorderColor">#1C5943</Color>
+
+    <!-- Singer / MC Talkover / Priority Amber -->
+    <Color x:Key="PausedAmberColor">#F59E0B</Color>
+    <Color x:Key="AmberColor">#F59E0B</Color>
+    <Color x:Key="AmberSubtleColor">#332410</Color>
+    <Color x:Key="AmberBorderColor">#78531A</Color>
+
+    <!-- Auto-Next / Stage Violet -->
+    <Color x:Key="VioletColor">#8B5CF6</Color>
+    <Color x:Key="VioletSubtleColor">#261D42</Color>
+    <Color x:Key="VioletBorderColor">#523B96</Color>
+
+    <!-- Semantic Status -->
+    <Color x:Key="SuccessColor">#10B981</Color>
+    <Color x:Key="WarningColor">#F59E0B</Color>
+    <Color x:Key="DangerColor">#EF4444</Color>
+    <Color x:Key="DangerHoverColor">#DC2626</Color>
+    <Color x:Key="DangerSubtleColor">#34181C</Color>
+    <Color x:Key="DangerBorderColor">#6D272E</Color>
 
     <!-- ═══════════════════════════════════════════ -->
-    <!--           PLAYING STATE                    -->
-    <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="PlayingGreenColor">#00E676</Color>
-
-    <!-- Paused state -->
-    <Color x:Key="PausedAmberColor">#FFB300</Color>
-
-    <!-- ═══════════════════════════════════════════ -->
-    <!--           SEMANTIC COLORS                  -->
-    <!-- ═══════════════════════════════════════════ -->
-    <Color x:Key="SuccessColor">#2ECC71</Color>
-    <Color x:Key="WarningColor">#F39C12</Color>
-    <Color x:Key="DangerColor">#E74C3C</Color>
-
-    <!-- ═══════════════════════════════════════════ -->
-    <!--           BRUSHES                          -->
+    <!--                  BRUSHES                    -->
     <!-- ═══════════════════════════════════════════ -->
     <SolidColorBrush x:Key="BgDeepBrush" Color="{StaticResource BgDeepColor}"/>
     <SolidColorBrush x:Key="BgBaseBrush" Color="{StaticResource BgBaseColor}"/>
     <SolidColorBrush x:Key="BgPanelBrush" Color="{StaticResource BgPanelColor}"/>
     <SolidColorBrush x:Key="BgCardBrush" Color="{StaticResource BgCardColor}"/>
     <SolidColorBrush x:Key="BgElevatedBrush" Color="{StaticResource BgElevatedColor}"/>
+
+    <SolidColorBrush x:Key="SurfaceCanvasBrush" Color="{StaticResource SurfaceCanvasColor}"/>
+    <SolidColorBrush x:Key="SurfaceHeaderBrush" Color="{StaticResource SurfaceHeaderColor}"/>
+    <SolidColorBrush x:Key="SurfacePanelBrush" Color="{StaticResource SurfacePanelColor}"/>
+    <SolidColorBrush x:Key="SurfaceCardBrush" Color="{StaticResource SurfaceCardColor}"/>
 
     <SolidColorBrush x:Key="BorderSubtleBrush" Color="{StaticResource BorderSubtleColor}"/>
     <SolidColorBrush x:Key="BorderDefaultBrush" Color="{StaticResource BorderDefaultColor}"/>
@@ -63,14 +85,30 @@
     <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}"/>
 
     <SolidColorBrush x:Key="AccentPrimaryBrush" Color="{StaticResource AccentPrimaryColor}"/>
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}"/>
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}"/>
     <SolidColorBrush x:Key="AccentSubtleBrush" Color="{StaticResource AccentSubtleColor}"/>
 
     <SolidColorBrush x:Key="PlayingGreenBrush" Color="{StaticResource PlayingGreenColor}"/>
+    <SolidColorBrush x:Key="LiveEmeraldBrush" Color="{StaticResource LiveEmeraldColor}"/>
+    <SolidColorBrush x:Key="LiveEmeraldSubtleBrush" Color="{StaticResource LiveEmeraldSubtleColor}"/>
+    <SolidColorBrush x:Key="LiveEmeraldBorderBrush" Color="{StaticResource LiveEmeraldBorderColor}"/>
+
     <SolidColorBrush x:Key="PausedAmberBrush" Color="{StaticResource PausedAmberColor}"/>
+    <SolidColorBrush x:Key="AmberBrush" Color="{StaticResource AmberColor}"/>
+    <SolidColorBrush x:Key="AmberSubtleBrush" Color="{StaticResource AmberSubtleColor}"/>
+    <SolidColorBrush x:Key="AmberBorderBrush" Color="{StaticResource AmberBorderColor}"/>
+
+    <SolidColorBrush x:Key="VioletBrush" Color="{StaticResource VioletColor}"/>
+    <SolidColorBrush x:Key="VioletSubtleBrush" Color="{StaticResource VioletSubtleColor}"/>
+    <SolidColorBrush x:Key="VioletBorderBrush" Color="{StaticResource VioletBorderColor}"/>
 
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}"/>
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}"/>
     <SolidColorBrush x:Key="DangerBrush" Color="{StaticResource DangerColor}"/>
+    <SolidColorBrush x:Key="DangerHoverBrush" Color="{StaticResource DangerHoverColor}"/>
+    <SolidColorBrush x:Key="DangerSubtleBrush" Color="{StaticResource DangerSubtleColor}"/>
+    <SolidColorBrush x:Key="DangerBorderBrush" Color="{StaticResource DangerBorderColor}"/>
 
     <!-- Overlay dark -->
     <SolidColorBrush x:Key="OverlayBrush" Color="#B0000000"/>

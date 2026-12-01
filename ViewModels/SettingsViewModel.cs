@@ -12,6 +12,31 @@ namespace ShowCuePlayer.ViewModels;
 
 public sealed record SettingChoice<T>(string Label, T Value);
 
+public sealed record HealthCheckIndicator(
+    string Key,
+    string Label,
+    string StatusText,
+    bool IsHealthy)
+{
+    private static readonly System.Windows.Media.SolidColorBrush HealthyDotBrush = CreateFrozenBrush(0x22, 0xC5, 0x5E);
+    private static readonly System.Windows.Media.SolidColorBrush HealthyBgBrush = CreateFrozenBrush(0x11, 0x2B, 0x1D);
+    private static readonly System.Windows.Media.SolidColorBrush HealthyBorderBrush = CreateFrozenBrush(0x1E, 0x56, 0x35);
+    private static readonly System.Windows.Media.SolidColorBrush UnhealthyDotBrush = CreateFrozenBrush(0xEF, 0x44, 0x44);
+    private static readonly System.Windows.Media.SolidColorBrush UnhealthyBgBrush = CreateFrozenBrush(0x2D, 0x14, 0x18);
+    private static readonly System.Windows.Media.SolidColorBrush UnhealthyBorderBrush = CreateFrozenBrush(0x5E, 0x23, 0x28);
+
+    public System.Windows.Media.Brush DotBrush => IsHealthy ? HealthyDotBrush : UnhealthyDotBrush;
+    public System.Windows.Media.Brush BadgeBackground => IsHealthy ? HealthyBgBrush : UnhealthyBgBrush;
+    public System.Windows.Media.Brush BadgeBorderBrush => IsHealthy ? HealthyBorderBrush : UnhealthyBorderBrush;
+
+    private static System.Windows.Media.SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+}
+
 public sealed partial class WebViewExtensionItem : ObservableObject
 {
     public string Id { get; init; } = string.Empty;
@@ -48,9 +73,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _tvIdleTitle = "Chưa có bài hát nào cả";
     [ObservableProperty] private string _tvIdleSubtitle = "Đang chờ chọn bài hát để phát";
     [ObservableProperty] private string _tvIdleLogoPath = string.Empty;
+    [ObservableProperty] private bool _showStandbyQr = true;
     [ObservableProperty] private bool _autoFullscreenSecondaryOnStartup;
     [ObservableProperty] private bool _autoOpenSecondaryOnPlay = true;
-    [ObservableProperty] private string _youTubePlaybackMode = "Embed";
+    [ObservableProperty] private bool _useCapturePreviewFallback;
     [ObservableProperty] private bool _showUpNextBannerOnTv = true;
     [ObservableProperty] private string _emergencySafeSceneImagePath = string.Empty;
     [ObservableProperty] private string _eventBackdropStretchMode = "Uniform";
@@ -63,6 +89,9 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _allowLanRemoteAccess;
     [ObservableProperty] private bool _guestModeRestrictControls = true;
     [ObservableProperty] private int _guestMaxQueuedSongs = 3;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HealthCheckSummary))]
+    private string _queueMode = "fifo";
     [ObservableProperty] private string _karaokeSessionId = "MIXH88";
     [ObservableProperty] private string _karaokeSessionPassword = "1234";
     [ObservableProperty] private bool _autoOpenKaraokeOnStartup;
@@ -84,6 +113,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _hasInstalledExtensions;
 
     public ObservableCollection<WebViewExtensionItem> InstalledExtensions { get; } = new();
+    public ObservableCollection<HealthCheckIndicator> HealthCheckIndicators { get; } = new();
 
     public string EmbeddedServerStatusText => _localServer?.IsRunning == true
         ? (_localServer.AllowLanAccess
@@ -121,9 +151,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         new SettingChoice<int>("Êm dịu (1.0 giây)", 1000)
     };
 
-    public IReadOnlyList<SettingChoice<string>> YouTubePlaybackModeOptions { get; } = new[]
+    public IReadOnlyList<SettingChoice<string>> QueueModeOptions { get; } = new[]
     {
-        new SettingChoice<string>("YouTube Embed 1920×1080 (ổn định · tua & điều khiển đầy đủ)", "Embed")
+        new SettingChoice<string>("FIFO (Ai chọn trước hát trước · mặc định)", "fifo"),
+        new SettingChoice<string>("Xoay vòng công bằng theo Ca sĩ / Bàn (Round-Robin)", "round_robin")
     };
 
     public IReadOnlyList<SettingChoice<int>> GuestMaxQueuedOptions { get; } = new[]
@@ -148,6 +179,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         LoadFromSettings();
         LoadDevices();
         LoadHotkeys();
+        RefreshHealthCheck();
     }
 
     [RelayCommand]
@@ -185,9 +217,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             TvIdleTitle = string.IsNullOrWhiteSpace(s.TvIdleTitle) ? "Chưa có bài hát nào cả" : s.TvIdleTitle;
             TvIdleSubtitle = s.TvIdleSubtitle ?? string.Empty;
             TvIdleLogoPath = s.TvIdleLogoPath ?? string.Empty;
+            ShowStandbyQr = s.ShowStandbyQr;
             AutoFullscreenSecondaryOnStartup = s.AutoFullscreenSecondaryOnStartup;
             AutoOpenSecondaryOnPlay = s.AutoOpenSecondaryOnPlay;
-            YouTubePlaybackMode = "Embed";
+            UseCapturePreviewFallback = s.UseCapturePreviewFallback;
             ShowUpNextBannerOnTv = s.ShowUpNextBannerOnTv;
             EmergencySafeSceneImagePath = s.EmergencySafeSceneImagePath ?? string.Empty;
             EventBackdropStretchMode = s.EventBackdropStretchMode;
@@ -199,6 +232,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             AllowLanRemoteAccess = s.AllowLanRemoteAccess;
             GuestModeRestrictControls = s.GuestModeRestrictControls;
             GuestMaxQueuedSongs = s.GuestMaxQueuedSongs is 0 or 2 or 3 or 5 or 10 ? s.GuestMaxQueuedSongs : 3;
+            QueueMode = KaraokeSessionHub.NormalizeQueueMode(s.QueueMode);
             KaraokeSessionId = string.IsNullOrWhiteSpace(s.KaraokeSessionId)
                 ? (string.IsNullOrWhiteSpace(s.KaraokeDefaultSessionId) ? "MIXH88" : s.KaraokeDefaultSessionId)
                 : s.KaraokeSessionId;
@@ -339,16 +373,101 @@ public sealed partial class SettingsViewModel : ObservableObject
         CapturingItem = null;
     }
 
+    public void RefreshHealthCheck()
+    {
+        var serverRunning = _localServer?.IsRunning == true;
+        var port = serverRunning ? _localServer!.Port : (EmbeddedKaraokePort > 0 ? EmbeddedKaraokePort : 19191);
+        var token = string.IsNullOrWhiteSpace(KaraokeSessionId)
+            ? _settings.Current.KaraokeSessionId
+            : KaraokeSessionId;
+        var playerConnected = serverRunning && _localServer!.HasAuthenticatedPlayer(token);
+        var remoteCount = serverRunning ? _localServer!.GetRemoteClientCount(token) : 0;
+        var uboEnabled = InstalledExtensions.Any(x =>
+            x.IsEnabled &&
+            (x.Name.Contains("uBlock", StringComparison.OrdinalIgnoreCase) ||
+             x.Name.Contains("uBO", StringComparison.OrdinalIgnoreCase)));
+
+        int screenCount = 0;
+        try { screenCount = System.Windows.Forms.Screen.AllScreens.Length; } catch { /* headless */ }
+
+        bool outputReady = false;
+        string displayTag = screenCount > 1 ? "M1/M2" : (screenCount == 1 ? "M1" : "M1/M2");
+        string outputStatus = "Chưa mở màn hình Output";
+        try
+        {
+            var mainWin = System.Windows.Application.Current?.MainWindow as ShowCuePlayer.MainWindow;
+            var mainVm = mainWin?.ViewModel;
+            if (mainVm is not null)
+            {
+                outputReady = mainVm.IsKaraokeOutputOn && mainVm.VideoPlayer.OutputWindow is { IsLoaded: true };
+                if (mainVm.VideoPlayer.IsPreviewOnlyOutput)
+                {
+                    displayTag = screenCount > 1 ? "M1/M2 · Preview" : "M1 · Preview";
+                    outputStatus = outputReady ? "Đang chạy ở chế độ Preview nội bộ" : "Preview chưa sẵn sàng";
+                }
+                else if (mainVm.VideoPlayer.TargetScreen is { } targetScreen)
+                {
+                    var matched = mainVm.VideoScreens.FirstOrDefault(s =>
+                        string.Equals(s.DeviceName, targetScreen.DeviceName, StringComparison.OrdinalIgnoreCase));
+                    displayTag = matched?.ShortName ?? (screenCount > 1 ? "M2" : "M1");
+                    outputStatus = outputReady
+                        ? $"Đang xuất hình ra {displayTag} ({targetScreen.Bounds.Width}×{targetScreen.Bounds.Height})"
+                        : $"Màn {displayTag} chưa mở";
+                }
+                else if (outputReady)
+                {
+                    displayTag = screenCount > 1 ? "M2" : "M1";
+                    outputStatus = $"Output đang hoạt động ({displayTag})";
+                }
+            }
+        }
+        catch { /* headless / test environment */ }
+
+        HealthCheckIndicators.Clear();
+        HealthCheckIndicators.Add(new HealthCheckIndicator(
+            "local_server",
+            $"Local :{port}",
+            serverRunning
+                ? (_localServer!.AllowLanAccess ? $"Đang chạy LAN tại cổng {port}" : $"Đang chạy cục bộ tại 127.0.0.1:{port}")
+                : "Embedded Karaoke server chưa khởi chạy",
+            serverRunning));
+        HealthCheckIndicators.Add(new HealthCheckIndicator(
+            "ws_player",
+            "WebSocket Player",
+            playerConnected ? "Player trên TV đã kết nối & xác thực WebSocket" : "Chưa có Player kết nối WebSocket",
+            playerConnected));
+        HealthCheckIndicators.Add(new HealthCheckIndicator(
+            "remote_clients",
+            $"Khách kết nối ({remoteCount})",
+            remoteCount > 0 ? $"Đang có {remoteCount} điện thoại / bảng chọn bài kết nối" : "Chưa có thiết bị khách kết nối",
+            remoteCount > 0));
+        HealthCheckIndicators.Add(new HealthCheckIndicator(
+            "ubo_lite",
+            "uBlock Origin Lite",
+            uboEnabled ? "uBlock Origin Lite MV3 đang bật trong WebView2" : "uBlock Origin Lite chưa bật hoặc chưa cài",
+            uboEnabled));
+        HealthCheckIndicators.Add(new HealthCheckIndicator(
+            "output_display",
+            $"Output Display ({displayTag})",
+            outputStatus,
+            outputReady));
+
+        OnPropertyChanged(nameof(HealthCheckSummary));
+    }
+
     public string HealthCheckSummary
     {
         get
         {
             var srv = _localServer?.IsRunning == true
                 ? $"Server OK (:{_localServer.Port})"
-                : "Server: huy.sale HTTPS";
+                : "Server: chưa chạy";
             var extCount = InstalledExtensions.Count(x => x.IsEnabled);
             var ext = extCount > 0 ? $"Chặn QC: BẬT ({extCount})" : "Chặn QC: Chưa cài";
-            return $"{srv}  ·  {ext}  ·  Phát: YouTube Embed 1920×1080";
+            var qMode = string.Equals(QueueMode, "round_robin", StringComparison.OrdinalIgnoreCase)
+                ? "Xoay vòng"
+                : "FIFO";
+            return $"{srv}  ·  {ext}  ·  Hàng chờ: {qMode}";
         }
     }
 
@@ -361,7 +480,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             SystemActionStatus = ok
                 ? "✓ Đã khôi phục Karaoke Player thành công (giữ nguyên hàng chờ)."
                 : "⚠ Không thể khôi phục Player — hãy thử lại.";
-            OnPropertyChanged(nameof(HealthCheckSummary));
+            RefreshHealthCheck();
         }
     }
 
@@ -555,8 +674,10 @@ public sealed partial class SettingsViewModel : ObservableObject
         TvIdleTitle = s.TvIdleTitle;
         s.TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
         s.TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
+        s.ShowStandbyQr = ShowStandbyQr;
         s.AutoFullscreenSecondaryOnStartup = AutoFullscreenSecondaryOnStartup;
         s.AutoOpenSecondaryOnPlay = AutoOpenSecondaryOnPlay;
+        s.UseCapturePreviewFallback = UseCapturePreviewFallback;
         s.YouTubePlaybackMode = "Embed";
         s.ShowUpNextBannerOnTv = ShowUpNextBannerOnTv;
         s.EmergencySafeSceneImagePath = EmergencySafeSceneImagePath?.Trim() ?? string.Empty;
@@ -570,6 +691,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.AllowLanRemoteAccess = AllowLanRemoteAccess;
         s.GuestModeRestrictControls = GuestModeRestrictControls;
         s.GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
+        s.QueueMode = KaraokeSessionHub.NormalizeQueueMode(QueueMode);
+        QueueMode = s.QueueMode;
         var cleanSession = KaraokeSessionId?.Trim().ToUpperInvariant() ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(cleanSession))
         {
@@ -610,6 +733,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.Validate();
         if (persistToDb)
             await _settings.SaveAsync();
+        RefreshHealthCheck();
     }
 
     [RelayCommand]
@@ -682,6 +806,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsExtensionBusy = false;
+            RefreshHealthCheck();
         }
     }
 
@@ -707,6 +832,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsExtensionBusy = false;
+            RefreshHealthCheck();
         }
     }
 
@@ -759,6 +885,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsExtensionBusy = false;
+            RefreshHealthCheck();
         }
     }
 
@@ -791,6 +918,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsExtensionBusy = false;
+            RefreshHealthCheck();
         }
     }
 
@@ -818,6 +946,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         finally
         {
             IsExtensionBusy = false;
+            RefreshHealthCheck();
         }
     }
 

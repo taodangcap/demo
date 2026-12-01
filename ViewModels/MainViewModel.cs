@@ -1,23 +1,21 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Win32;
 using ShowCuePlayer.AudioEngine;
-using ShowCuePlayer.Database.Repositories;
-using ShowCuePlayer.Models;
 using ShowCuePlayer.Helpers;
+using ShowCuePlayer.Models;
 using ShowCuePlayer.Services;
 using System.Collections.ObjectModel;
-using System.Linq;
 using System.Text;
 using System.Windows;
-using Microsoft.Win32;
 
 namespace ShowCuePlayer.ViewModels;
 
 /// <summary>
 /// Root ViewModel for the main window.
-/// Manages the cue card grid, toolbar commands, search, drag-drop,
-/// master volume, device selection, and auto-save.
+/// Coordinates core lifecycle, playlists, search, import, project persistence, audio buses,
+/// and composes partial modules for Karaoke, StageControl, MixerAndPlayback, and Soundboard.
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
@@ -46,6 +44,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _loadingLedSettings;
     private bool _reloadingVideoScreens;
     private bool _suppressVideoScreenSave;
+    private bool _keepAwakeHeld;
 
     public Task InitializationTask { get; }
     public ISettingsService Settings { get; }
@@ -54,18 +53,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public IHotkeyService HotkeyService => _hotkeys;
 
     // ─── Playlists ────────────────────────────────────────────────
-    public ObservableCollection<PlaylistViewModel> Playlists { get; } = new ObservableCollection<PlaylistViewModel>();
-    public ObservableCollection<CueCardViewModel> FilteredCues { get; } = new ObservableCollection<CueCardViewModel>();
+    public ObservableCollection<PlaylistViewModel> Playlists { get; } = new();
+    public ObservableCollection<CueCardViewModel> FilteredCues { get; } = new();
     public ObservableCollection<string> SearchSuggestions { get; } = new();
 
-    // ─── Devices ──────────────────────────────────────────────────
-    public ObservableCollection<AudioDeviceInfo> OutputDevices { get; } = new ObservableCollection<AudioDeviceInfo>();
-    public ObservableCollection<VideoScreenInfo> VideoScreens { get; } = new ObservableCollection<VideoScreenInfo>();
-    public ObservableCollection<LedOutputProfile> LedProfiles { get; } = new();
-    public ObservableCollection<LedTestPattern> LedTestPatterns { get; } = new(Enum.GetValues<LedTestPattern>());
-    public ObservableCollection<CueCardViewModel> MixerInputs { get; } = new();
-    public IReadOnlyList<int> MixerTransitionDurations { get; } = new[] { 100, 250, 500, 1000 };
-    public IReadOnlyList<LedScalingMode> LedScalingModes { get; } = Enum.GetValues<LedScalingMode>();
+    // ─── Audio Devices ────────────────────────────────────────────
+    public ObservableCollection<AudioDeviceInfo> OutputDevices { get; } = new();
 
     // ─── Observable State ─────────────────────────────────────────
     [ObservableProperty] private PlaylistViewModel? _selectedPlaylist;
@@ -77,11 +70,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private double _videoBusVolume = 1.0;
     [ObservableProperty] private double _karaokeBusVolume = 1.0;
     [ObservableProperty] private AudioDeviceInfo? _selectedDevice;
-    [ObservableProperty] private VideoScreenInfo? _selectedVideoScreen;
-    [ObservableProperty] private bool _hasSecondaryDisplay;
     [ObservableProperty] private bool _isEditMode;
-    [ObservableProperty] private bool _isLivePreviewVisible = true;
-    [ObservableProperty] private bool _isVideoOutputEnabled = false;
     [ObservableProperty] private bool _isImporting;
     [ObservableProperty] private double _cueItemWidth = 112;
     [ObservableProperty] private double _cueItemHeight = 382;
@@ -92,164 +81,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _importCurrentFile = string.Empty;
     [ObservableProperty] private string _projectName = "Untitled Project";
     [ObservableProperty] private string _statusMessage = "Ready";
-    [ObservableProperty] private string _outputStatusText = "Output OFF";
-    [ObservableProperty] private bool _isOutputPlaying;
-    [ObservableProperty] private LedOutputProfile? _selectedLedProfile;
-    [ObservableProperty] private LedTestPattern _selectedLedTestPattern = LedTestPattern.Grid;
-    [ObservableProperty] private int _ledCustomCanvasWidth = 1920;
-    [ObservableProperty] private int _ledCustomCanvasHeight = 1080;
-    [ObservableProperty] private LedScalingMode _ledCustomScalingMode = LedScalingMode.Fit;
-    [ObservableProperty] private bool _isLedBlackout;
-    [ObservableProperty] private bool _isLedFrozen;
-    [ObservableProperty] private bool _isSafeScene;
-    [ObservableProperty] private bool _isEventBackdropActive;
-    [ObservableProperty] private bool _isCountdownActive;
-    [ObservableProperty] private bool _isMarqueeActive;
-    [ObservableProperty] private bool _isMcTalkoverActive;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsShowWorkspace))]
-    [NotifyPropertyChangedFor(nameof(IsMixerWorkspace))]
-    private WorkspaceMode _activeWorkspace = WorkspaceMode.Show;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MixerPreviewTitle))]
-    private CueCardViewModel? _mixerPreviewInput;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MixerPreviewTitle))]
-    private bool _isMixerKaraokePreview;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MixerProgramTitle))]
-    private bool _isMixerKaraokeProgram;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MixerProgramTitle))]
-    private CueCardViewModel? _mixerProgramInput;
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(MixerProgramTitle))]
-    private bool _isMixerFadeToBlack;
-    [ObservableProperty] private int _mixerTransitionDurationMs = 250;
-    [ObservableProperty] private bool _isMixerProgramMuted;
-    public bool IsShowWorkspace => ActiveWorkspace == WorkspaceMode.Show;
-    public bool IsMixerWorkspace => ActiveWorkspace == WorkspaceMode.Mixer;
-    public string MixerPreviewTitle => IsMixerKaraokePreview
-        ? $"Karaoke · {(string.IsNullOrWhiteSpace(KaraokeNowTitle) ? "Ready" : KaraokeNowTitle)}"
-        : MixerPreviewInput?.Title ?? "No input";
-    public string MixerProgramTitle
-    {
-        get
-        {
-            if (!_videoPlayer.IsOutputArmed) return "OUTPUT OFF";
-            if (IsMixerFadeToBlack) return "FADE TO BLACK";
-            if (_videoPlayer.IsBlackout) return "BLACKOUT";
-            if (_videoPlayer.IsSafeScene) return "SAFE SCENE";
-            if (_videoPlayer.ActiveTestPattern is LedTestPattern pattern) return $"TEST · {pattern}";
-            if (_videoPlayer.IsFrozen) return $"FREEZE · {(IsMixerKaraokeProgram ? "Karaoke" : MixerProgramInput?.Title ?? "Program")}";
-            if (_videoPlayer.IsStandby) return "STANDBY";
-            if (IsMixerKaraokeProgram) return $"KARAOKE · {KaraokeNowTitle}";
-            return MixerProgramInput?.Title ?? "PROGRAM READY";
-        }
-    }
-    [ObservableProperty] private string _ledPreflightStatus = "Not checked";
 
-    // Live desk (gói F)
+    // Live desk
     [ObservableProperty] private bool _isLiveMode;
     [ObservableProperty] private bool _isLiveLocked;
     [ObservableProperty] private bool _isShowConfigurationEnabled = true;
-    public bool IsKaraokeConfigurationEnabled => IsShowConfigurationEnabled && !IsLedFrozen;
     [ObservableProperty] private string _nowTitle = "—";
     [ObservableProperty] private string _nowRemaining = "0:00";
     [ObservableProperty] private string _nextTitle = "—";
-    [ObservableProperty] private bool _nowIsUrgent; // < 15s remaining
+    [ObservableProperty] private bool _nowIsUrgent;
     [ObservableProperty] private bool _nowIsPlaying;
     [ObservableProperty] private string _nowNotes = string.Empty;
     [ObservableProperty] private int _missingMediaCount;
-
-    // Karaoke session (1 ô → remote + player) — operator-only desk
-    [ObservableProperty] private string _karaokeSessionId = string.Empty;
-    [ObservableProperty] private string _karaokeDefaultSessionId = "MIXH88";
-    [ObservableProperty] private string _karaokeDefaultPassword = "1234";
-    [ObservableProperty] private string _karaokeSessionPassword = "1234";
-    [ObservableProperty] private bool _isUsingDefaultSession = true;
-    [ObservableProperty] private string _karaokeRemoteUrl = "http://127.0.0.1:19191/remote?session=";
-    /// <summary>LAN-reachable guest remote URL when embedded server is active.</summary>
-    [ObservableProperty] private string _karaokeShareUrl = string.Empty;
-    private readonly SemaphoreSlim _embeddedServerGate = new(1, 1);
-    private int _lastAppliedEmbeddedPort = 19191;
-    private bool _lastAppliedAllowLan;
-    private bool _keepAwakeHeld;
-
-    /// <summary>OUTPUT master player URL (registers remote session).</summary>
-    [ObservableProperty] private string _karaokePlayerUrl = "http://127.0.0.1:19191/player";
-    [ObservableProperty] private int _connectedRemoteCount;
-    public bool AllowLanRemoteAccess => Settings.Current.AllowLanRemoteAccess;
-    public bool IsLanServerListening => _localServer.IsRunning && _localServer.AllowLanAccess;
-    public IReadOnlyList<string> AvailableLanBaseUrls => _localServer.GetAllLanBaseUrls();
-    public string ConnectedRemoteBadgeText => ConnectedRemoteCount > 0
-        ? $"📱 {ConnectedRemoteCount} thiết bị"
-        : "📱 0 khách";
-    public bool IsEmbeddedServerRunning => _localServer.IsRunning;
-    public int EmbeddedServerPort => _localServer.Port;
-    public bool IsKaraokePlayerConnected => !_localServer.IsRunning || _localServer.HasAuthenticatedPlayer(KaraokeSessionId);
-    public string EmbeddedServerBadgeText => _localServer.IsRunning
-        ? (_localServer.AllowLanAccess
-            ? $"LOCAL LAN :{_localServer.Port}"
-            : $"🔒 CHỈ MÁY CHỦ · :{_localServer.Port}")
-        : "REMOTE API";
-
-    /// <summary>Live-toggle LAN remote access, persist settings, and await Kestrel rebind before returning.</summary>
-    public async Task<bool> SetAllowLanRemoteAccessAsync(bool allowLan)
-    {
-        Settings.Current.AllowLanRemoteAccess = allowLan;
-        await Settings.SaveAsync();
-        await ApplyEmbeddedServerSettingAsync(Settings.Current);
-        OnPropertyChanged(nameof(AllowLanRemoteAccess));
-        OnPropertyChanged(nameof(IsLanServerListening));
-        OnPropertyChanged(nameof(AvailableLanBaseUrls));
-        OnPropertyChanged(nameof(EmbeddedServerBadgeText));
-        return _localServer.IsRunning && _localServer.AllowLanAccess == allowLan;
-    }
-    public bool CanOpenFullscreen => SelectedVideoScreen?.Screen is not null;
-    public bool CanTurnOffExternalOutput => IsKaraokeOutputOn && !_videoPlayer.IsPreviewOnlyOutput;
-
-    partial void OnConnectedRemoteCountChanged(int value)
-        => OnPropertyChanged(nameof(ConnectedRemoteBadgeText));
-
-    public Task<bool> SendKaraokeHubCommandAsync(string command, object? data = null)
-    {
-        if (!_localServer.IsRunning || string.IsNullOrWhiteSpace(KaraokeSessionId))
-            return Task.FromResult(false);
-        return _localServer.SendCommandAsync(KaraokeSessionId, command, data, KaraokeSessionPassword);
-    }
-
-    /// <summary>Màn chiếu karaoke (secondary) đang bật.</summary>
-    [ObservableProperty] private bool _isKaraokeOutputOn;
-    /// <summary>Player master đã báo ready qua bridge.</summary>
-    [ObservableProperty] private bool _karaokeMasterReady;
-    /// <summary>Bài đang phát (từ bridge).</summary>
-    [ObservableProperty] private string _karaokeNowTitle = "—";
-    /// <summary>Dòng status cố định trên panel karaoke.</summary>
-    [ObservableProperty] private string _karaokeStatusText = "Karaoke OFF · chỉ operator";
-    /// <summary>Nhãn nút ON/OFF chính.</summary>
-    [ObservableProperty] private string _karaokeOnOffLabel = "KARAOKE ON";
-    /// <summary>Màu gợi ý: true = đang ON (nút đỏ OFF), false = OFF (nút xanh ON).</summary>
-    [ObservableProperty] private bool _karaokeOnOffIsDanger;
-    /// <summary>Vị trí và chế độ của cửa sổ Program đang dùng.</summary>
-    [ObservableProperty] private string _programOutputModeText = "ĐÃ TẮT";
-    [ObservableProperty] private bool _karaokeAutoNextEnabled;
-    [ObservableProperty] private string _karaokeAutoNextLabel = "AUTO: OFF";
-    /// <summary>Test 1 màn: karaoke OUTPUT = cửa sổ windowed trên cùng màn.</summary>
-    [ObservableProperty] private bool _isKaraokeSingleScreenTest = true;
-    /// <summary>Nhãn nút test 1 màn.</summary>
-    [ObservableProperty] private string _karaokeSingleScreenTestLabel = "Test 1 màn: ON";
-
-    /// <summary>Raised when karaoke URLs should be applied (open remote / refresh player).</summary>
-    public event EventHandler? KaraokeUrlsChanged;
-    public event EventHandler? KaraokeAutoNextChanged;
-    public event EventHandler? VideoScreenChanged;
-    /// <summary>Raised to toggle karaoke secondary output from VM (Space/GO on karaoke tab).</summary>
-    public event EventHandler? KaraokeToggleOutputRequested;
-    public event Action<string>? MixerKaraokeTakeRequested;
-    public event Action<string>? SoundEffectHotkeyPressed;
-    /// <summary>Raised when an authorized playback command (playVideo, next, replay, etc.) arrives at the local Karaoke hub.</summary>
-    public event Action<string, string?>? KaraokePlaybackCommandDispatched;
 
     public MainViewModel(
         IServiceProvider services,
@@ -301,24 +144,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         InitializationTask = InitializeAsync();
     }
 
-    private void OnLocalServerRemoteClientsChanged(string token, int remoteCount)
-    {
-        if (!string.Equals(token, KaraokeSessionId?.Trim(), StringComparison.OrdinalIgnoreCase))
-            return;
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
-        dispatcher.BeginInvoke(() => ConnectedRemoteCount = remoteCount);
-    }
-
-    private void OnLocalServerPlaybackCommandDispatched(string token, string command, string? videoTitle)
-    {
-        if (!string.Equals(token, KaraokeSessionId?.Trim(), StringComparison.OrdinalIgnoreCase))
-            return;
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
-        dispatcher.BeginInvoke(() => KaraokePlaybackCommandDispatched?.Invoke(command, videoTitle));
-    }
-
     private void OnSettingsServiceChanged(object? sender, EventArgs e)
     {
         var dispatcher = Application.Current?.Dispatcher;
@@ -363,284 +188,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _ = ApplyEmbeddedServerSettingAsync(s);
             if (_localServer.IsRunning)
                 _ = _localServer.BroadcastGuestPolicyAsync();
+            SyncSoundEffectsFromSettings();
         }
         if (dispatcher.CheckAccess()) Apply();
         else dispatcher.BeginInvoke(Apply);
-    }
-
-    private async Task ApplyEmbeddedServerSettingAsync(AppSettings s)
-    {
-        await _embeddedServerGate.WaitAsync();
-        try
-        {
-            bool changed = false;
-            var requestedPort = Math.Clamp(s.EmbeddedKaraokePort, 1024, 65535);
-            var requestedAllowLan = s.AllowLanRemoteAccess;
-            if (s.UseEmbeddedKaraokeServer && !_localServer.IsRunning)
-            {
-                await _localServer.StartAsync(requestedPort, requestedAllowLan);
-                _lastAppliedEmbeddedPort = requestedPort;
-                _lastAppliedAllowLan = requestedAllowLan;
-                changed = true;
-            }
-            else if (!s.UseEmbeddedKaraokeServer && _localServer.IsRunning)
-            {
-                await _localServer.StopAsync();
-                changed = true;
-            }
-            else if (s.UseEmbeddedKaraokeServer && _localServer.IsRunning &&
-                     (requestedPort != _lastAppliedEmbeddedPort || requestedAllowLan != _lastAppliedAllowLan))
-            {
-                await _localServer.StopAsync();
-                await _localServer.StartAsync(requestedPort, requestedAllowLan);
-                _lastAppliedEmbeddedPort = requestedPort;
-                _lastAppliedAllowLan = requestedAllowLan;
-                changed = true;
-            }
-
-            if (changed)
-            {
-                OnPropertyChanged(nameof(IsEmbeddedServerRunning));
-                OnPropertyChanged(nameof(EmbeddedServerPort));
-                OnPropertyChanged(nameof(AllowLanRemoteAccess));
-                OnPropertyChanged(nameof(IsLanServerListening));
-                OnPropertyChanged(nameof(AvailableLanBaseUrls));
-                OnPropertyChanged(nameof(EmbeddedServerBadgeText));
-                RebuildKaraokeUrls(commitToHub: true);
-                RefreshKaraokeStatusUi();
-                KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
-            }
-        }
-        finally
-        {
-            _embeddedServerGate.Release();
-        }
-    }
-
-    private void LoadVideoScreens()
-    {
-        var all = System.Windows.Forms.Screen.AllScreens
-            .OrderByDescending(screen => screen.Primary)
-            .ThenBy(screen => screen.Bounds.Left)
-            .ThenBy(screen => screen.Bounds.Top)
-            .ToArray();
-
-        _reloadingVideoScreens = true;
-        try
-        {
-            VideoScreens.Clear();
-            for (int i = 0; i < all.Length; i++)
-                VideoScreens.Add(new VideoScreenInfo(all[i], i + 1, all.Length));
-
-            HasSecondaryDisplay = VideoScreens.Count > 1 || VideoScreens.Any(screen => !screen.IsPrimary);
-
-            // Prefer saved device, else non-primary (projector), else primary.
-            VideoScreenInfo? pick = null;
-            var saved = Settings.Current.VideoOutputDeviceName;
-            if (!string.IsNullOrEmpty(saved))
-                pick = VideoScreens.FirstOrDefault(s => s.DeviceName == saved);
-
-            if (pick is null && Settings.Current.PreferSecondaryOutput)
-                pick = VideoScreens.FirstOrDefault(s => !s.IsPrimary);
-
-            SelectedVideoScreen = pick
-                ?? VideoScreens.FirstOrDefault(screen => screen.IsPrimary)
-                ?? VideoScreens.FirstOrDefault();
-        }
-        finally
-        {
-            _reloadingVideoScreens = false;
-            OnPropertyChanged(nameof(FullscreenButtonText));
-            OnPropertyChanged(nameof(CanOpenFullscreen));
-        }
-
-        // Initial/settings load: remember the target without opening or moving a live window.
-        if (!_videoPlayer.IsOutputArmed)
-            _videoPlayer.SetTargetScreen(SelectedVideoScreen?.Screen);
-    }
-
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-    {
-        Application.Current?.Dispatcher.BeginInvoke(() =>
-        {
-            var previousDevice = _videoPlayer.TargetScreen?.DeviceName
-                ?? SelectedVideoScreen?.DeviceName;
-            var wasArmed = _videoPlayer.IsOutputArmed;
-            var wasPreviewOnly = _videoPlayer.IsPreviewOnlyOutput;
-            var wasWindowed = _videoPlayer.IsWindowedOutput;
-            LoadVideoScreens();
-
-            if (!wasArmed)
-                return;
-
-            if (wasPreviewOnly)
-            {
-                _videoPlayer.SetPreviewOnlyOutput();
-                return;
-            }
-
-            var restored = VideoScreens.FirstOrDefault(screen =>
-                string.Equals(screen.DeviceName, previousDevice, StringComparison.OrdinalIgnoreCase));
-            if (restored is not null)
-            {
-                SelectedVideoScreen = restored;
-                if (wasWindowed)
-                    _videoPlayer.SetWindowedOutput(true, restored.Screen);
-                else
-                    _videoPlayer.SetTargetScreen(restored.Screen, forceFullscreen: true);
-                return;
-            }
-
-            // Never fall back to fullscreen on the operator monitor when a projector is unplugged,
-            // and keep the user's preferred external VideoOutputDeviceName intact for reconnect.
-            var primary = VideoScreens.FirstOrDefault(screen => screen.IsPrimary)
-                ?? VideoScreens.FirstOrDefault();
-            if (primary is null)
-                return;
-
-            _videoPlayer.SetWindowedOutput(true, primary.Screen);
-            _suppressVideoScreenSave = true;
-            try
-            {
-                SelectedVideoScreen = primary;
-            }
-            finally
-            {
-                _suppressVideoScreenSave = false;
-            }
-            ProgramOutputModeText = $"{primary.ShortName} · WINDOW";
-            StatusMessage = "⚠ Mất màn đang chiếu · PROGRAM đã thu về Màn 1 dạng cửa sổ";
-        });
-    }
-
-    public string FullscreenButtonText => SelectedVideoScreen is not null
-        ? $"{SelectedVideoScreen.ShortName} · FULL"
-        : "MÀN PHỤ · FULL";
-
-    [RelayCommand]
-    public void RefreshVideoScreens()
-    {
-        LoadVideoScreens();
-        StatusMessage = $"Đã quét lại màn hình: {VideoScreens.Count} màn kết nối";
-    }
-
-    partial void OnSelectedVideoScreenChanged(VideoScreenInfo? value)
-    {
-        OnPropertyChanged(nameof(FullscreenButtonText));
-        OnPropertyChanged(nameof(CanOpenFullscreen));
-        if (!_reloadingVideoScreens && value is not null)
-        {
-            if (_videoPlayer.IsPreviewOnlyOutput)
-            {
-                // PROGRAM nội bộ stays hidden; only remember the screen for the next external output.
-            }
-            else if (_videoPlayer.IsWindowedOutput)
-            {
-                _videoPlayer.SetWindowedOutput(true, value.Screen);
-            }
-            else
-            {
-                _videoPlayer.SetTargetScreen(value.Screen, forceFullscreen: _videoPlayer.IsOutputArmed);
-            }
-        }
-        if (value is not null && !_reloadingVideoScreens && !_suppressVideoScreenSave)
-        {
-            Settings.Current.VideoOutputDeviceName = value.DeviceName;
-            _ = Settings.SaveAsync();
-            RefreshOutputStatus();
-            if (IsMixerWorkspace)
-            {
-                StatusMessage = _videoPlayer.IsOutputArmed
-                    ? $"PROGRAM chuyển sang {value.DisplayName}"
-                    : $"Đã chọn màn Program: {value.DisplayName} · OUTPUT đang tắt";
-            }
-        }
-        VideoScreenChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    partial void OnIsVideoOutputEnabledChanged(bool value)
-    {
-        if (!value)
-        {
-            InvalidateMixerTake();
-            IsMixerFadeToBlack = false;
-            _videoPlayer.ClearProgramTransitionMask();
-        }
-        _videoPlayer.SetOutputEnabled(value);
-        RefreshOutputStatus();
-        StatusMessage = value
-            ? $"Program READY → {SelectedVideoScreen?.ShortName ?? "monitor"}"
-            : "Output OFF — projector released";
-    }
-
-    private void OnVideoOutputStateChanged(object? sender, EventArgs e)
-    {
-        var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.HasShutdownStarted) return;
-        dispatcher.BeginInvoke(() =>
-        {
-            if (!_videoPlayer.IsOutputArmed)
-            {
-                IsVideoOutputEnabled = false;
-                if (IsKaraokeOutputOn)
-                {
-                    IsKaraokeOutputOn = false;
-                    IsMixerKaraokeProgram = false;
-                    KaraokeMasterReady = false;
-                    KaraokeNowTitle = "—";
-                    ProgramOutputModeText = "ĐÃ TẮT";
-                    RefreshKaraokeStatusUi();
-                }
-            }
-            else if (IsKaraokeOutputOn && _videoPlayer.IsPreviewOnlyOutput)
-            {
-                ProgramOutputModeText = "PROGRAM · PREVIEW";
-                RefreshKaraokeStatusUi();
-            }
-            IsOutputPlaying = _videoPlayer.IsPlaying;
-            IsLedBlackout = _videoPlayer.IsBlackout;
-            IsMixerProgramMuted = _videoPlayer.IsMuted;
-            if (IsMixerFadeToBlack && !_videoPlayer.IsBlackout)
-                IsMixerFadeToBlack = false;
-            IsLedFrozen = _videoPlayer.IsFrozen;
-            IsSafeScene = _videoPlayer.IsSafeScene;
-            IsEventBackdropActive = _videoPlayer.IsEventBackdropActive;
-            IsCountdownActive = _videoPlayer.IsCountdownActive;
-            IsMarqueeActive = _videoPlayer.IsMarqueeActive;
-            OnPropertyChanged(nameof(MixerProgramTitle));
-            OnPropertyChanged(nameof(CanTurnOffExternalOutput));
-            RefreshOutputStatus();
-        });
-    }
-
-    partial void OnIsLedFrozenChanged(bool value)
-        => OnPropertyChanged(nameof(IsKaraokeConfigurationEnabled));
-
-    partial void OnIsShowConfigurationEnabledChanged(bool value)
-        => OnPropertyChanged(nameof(IsKaraokeConfigurationEnabled));
-
-    private void RefreshOutputStatus()
-    {
-        if (!_videoPlayer.IsOutputArmed)
-            OutputStatusText = "Tắt";
-        else if (_videoPlayer.IsBlackout)
-            OutputStatusText = "BLACKOUT";
-        else if (_videoPlayer.IsCountdownActive)
-            OutputStatusText = "ĐẾM NGƯỢC";
-        else if (_videoPlayer.IsEventBackdropActive)
-            OutputStatusText = "BACKDROP";
-        else if (_videoPlayer.IsSafeScene)
-            OutputStatusText = "SAFE SCENE";
-        else if (_videoPlayer.ActiveTestPattern is LedTestPattern pattern)
-            OutputStatusText = $"TEST · {pattern}";
-        else if (_videoPlayer.IsFrozen)
-            OutputStatusText = "FREEZE / HOLD";
-        else if (_videoPlayer.IsStandby)
-            OutputStatusText = $"STANDBY · {SelectedVideoScreen?.ShortName}";
-        else if (_videoPlayer.IsPlaying)
-            OutputStatusText = $"Đang phát · {SelectedVideoScreen?.ShortName}";
-        else
-            OutputStatusText = $"Sẵn sàng · {SelectedVideoScreen?.ShortName}";
     }
 
     private async Task InitializeAsync()
@@ -718,6 +269,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         // Karaoke-only shell: keep legacy playlists in storage, but always operate from Karaoke.
         EnsureDefaultPlaylists();
         ValidateAllMedia();
+        SyncSoundEffectsFromSettings();
 
         var screens = VideoScreens.Count;
         var apiNote = _localServer.IsRunning ? $"API cục bộ :{_localServer.Port}" : "Remote API";
@@ -729,1314 +281,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshOutputStatus();
     }
 
-    private void LoadLedProfiles()
-    {
-        _loadingLedSettings = true;
-        try
-        {
-            LedProfiles.Clear();
-            foreach (var preset in LedOutputProfile.CreatePresets())
-                LedProfiles.Add(preset);
-
-            LedCustomCanvasWidth = Math.Clamp(Settings.Current.LedCustomCanvasWidth, 64, 16384);
-            LedCustomCanvasHeight = Math.Clamp(Settings.Current.LedCustomCanvasHeight, 64, 16384);
-            LedCustomScalingMode = Settings.Current.LedCustomScalingMode;
-            var custom = LedOutputProfile.CreateCustom(
-                Settings.Current.LedCustomProfileName,
-                LedCustomCanvasWidth,
-                LedCustomCanvasHeight,
-                LedCustomScalingMode);
-            LedProfiles.Add(custom);
-
-            SelectedLedProfile = LedProfiles.FirstOrDefault(profile =>
-                string.Equals(profile.Id, Settings.Current.LedOutputProfileId, StringComparison.OrdinalIgnoreCase))
-                ?? LedProfiles.FirstOrDefault();
-        }
-        finally
-        {
-            _loadingLedSettings = false;
-        }
-    }
-
-    partial void OnSelectedLedProfileChanged(LedOutputProfile? value)
-    {
-        if (value is null) return;
-        if (!_loadingLedSettings && GuardIfLocked("change LED profile")) return;
-        _videoPlayer.ApplyLedProfile(value);
-        if (_loadingLedSettings) return;
-
-        Settings.Current.LedOutputProfileId = value.Id;
-        if (!value.IsPreset)
-        {
-            Settings.Current.LedCustomProfileName = value.Name;
-            Settings.Current.LedCustomCanvasWidth = value.CanvasWidth;
-            Settings.Current.LedCustomCanvasHeight = value.CanvasHeight;
-            Settings.Current.LedCustomScalingMode = value.ScalingMode;
-        }
-        _ = Settings.SaveAsync();
-        StatusMessage = $"LED profile: {value.Name} · {value.Readout}";
-    }
-
-    [RelayCommand]
-    private void ApplyCustomLedProfile()
-    {
-        if (GuardIfLocked("change custom LED profile")) return;
-        var custom = LedOutputProfile.CreateCustom(
-            Settings.Current.LedCustomProfileName,
-            LedCustomCanvasWidth,
-            LedCustomCanvasHeight,
-            LedCustomScalingMode);
-        int index = LedProfiles.ToList().FindIndex(profile => profile.Id == "custom");
-        if (index >= 0)
-            LedProfiles[index] = custom;
-        else
-            LedProfiles.Add(custom);
-
-        Settings.Current.LedCustomCanvasWidth = custom.CanvasWidth;
-        Settings.Current.LedCustomCanvasHeight = custom.CanvasHeight;
-        Settings.Current.LedCustomScalingMode = custom.ScalingMode;
-        SelectedLedProfile = custom;
-    }
-
-    [RelayCommand]
-    private async Task ShowSelectedLedTestPatternAsync()
-    {
-        if (GuardIfLocked("show test pattern")) return;
-        InvalidateMixerTake();
-        foreach (var cue in Playlists.SelectMany(playlist => playlist.Cues)
-                     .Where(cue => cue.IsVideo && (cue.IsPlaying || cue.IsPaused))
-                     .ToArray())
-        {
-            await cue.StopCommand.ExecuteAsync(null);
-        }
-        _videoPlayer.ShowTestPattern(SelectedLedTestPattern);
-        StatusMessage = $"LED test pattern: {SelectedLedTestPattern}";
-    }
-
-    [RelayCommand]
-    private void ClearLedTestPattern()
-    {
-        _videoPlayer.ClearTestPattern();
-        StatusMessage = "LED test pattern cleared";
-    }
-
-    [RelayCommand]
-    private async Task ToggleLedBlackoutAsync()
-    {
-        bool enable = !_videoPlayer.IsBlackout;
-        if (!enable)
-            await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!enable && !_videoPlayer.IsBlackout) return;
-            if (IsMixerFadeToBlack)
-            {
-                IsMixerFadeToBlack = false;
-                _videoPlayer.ClearProgramTransitionMask();
-            }
-            _videoPlayer.SetBlackout(enable);
-            IsLedBlackout = _videoPlayer.IsBlackout;
-            StatusMessage = IsLedBlackout ? "LED BLACKOUT active" : "LED BLACKOUT cleared";
-        }
-        finally
-        {
-            if (!enable)
-                _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private void ShowLedStandby()
-    {
-        InvalidateMixerTake();
-        _videoPlayer.ShowStandby();
-        IsOutputPlaying = false;
-        StatusMessage = "LED STANDBY";
-    }
-
-    [RelayCommand]
-    private void ToggleLedFreeze()
-    {
-        if (_videoPlayer.IsSafeScene)
-        {
-            StatusMessage = "SAFE SCENE đang giữ Program · FREEZE không cần thiết";
-            return;
-        }
-        if (!_videoPlayer.IsFrozen) InvalidateMixerTake();
-        _videoPlayer.SetFreeze(!_videoPlayer.IsFrozen);
-        IsLedFrozen = _videoPlayer.IsFrozen;
-        StatusMessage = IsLedFrozen ? "LED FREEZE / HOLD" : "LED FREEZE released";
-    }
-
-    [RelayCommand]
-    private async Task ShowEmergencySafeSceneAsync()
-    {
-        InvalidateMixerTake();
-        foreach (var cue in Playlists.SelectMany(playlist => playlist.Cues)
-                     .Where(cue => cue.IsVideo && (cue.IsPlaying || cue.IsPaused))
-                     .ToArray())
-        {
-            await cue.StopCommand.ExecuteAsync(null);
-        }
-
-        KaraokeOutputStopRequested?.Invoke(this, EventArgs.Empty);
-        bool shown = _videoPlayer.ShowSafeScene(Settings.Current.EmergencySafeSceneImagePath);
-        IsSafeScene = _videoPlayer.IsSafeScene;
-        StatusMessage = shown
-            ? "EMERGENCY SAFE SCENE · audio continues"
-            : "SAFE SCENE fallback failed";
-    }
-
-    [RelayCommand]
-    private void ShowWorkspace() => ActiveWorkspace = WorkspaceMode.Show;
-
-    [RelayCommand]
-    private void MixerWorkspace() => ActiveWorkspace = WorkspaceMode.Mixer;
-
-    partial void OnActiveWorkspaceChanged(WorkspaceMode value)
-    {
-        if (value == WorkspaceMode.Mixer)
-            EnsureMixerInputThumbnails();
-    }
-
-    [RelayCommand]
-    private void SelectMixerPreview(CueCardViewModel? input)
-    {
-        if (input is null || !MixerInputs.Contains(input)) return;
-        IsMixerKaraokePreview = false;
-        MixerPreviewInput = input;
-        StatusMessage = $"MIXER PREVIEW · {input.Title}";
-    }
-
-    [RelayCommand]
-    private void SelectMixerKaraokePreview()
-    {
-        EnsureKaraokeTab(select: false);
-        EnsureKaraokeSessionId();
-        RebuildKaraokeUrls();
-        MixerPreviewInput = null;
-        IsMixerKaraokePreview = true;
-        OnPropertyChanged(nameof(MixerPreviewTitle));
-        StatusMessage = $"MIXER PREVIEW · Karaoke · session {KaraokeSessionId}";
-    }
-
-    [RelayCommand]
-    private void RemoveMixerInput(CueCardViewModel? input)
-    {
-        if (input is null || !MixerInputs.Contains(input)) return;
-        RemoveCue(input);
-    }
-
-    [RelayCommand]
-    private void MoveMixerInputUp(CueCardViewModel? input) => MoveMixerInput(input, -1);
-
-    [RelayCommand]
-    private void MoveMixerInputDown(CueCardViewModel? input) => MoveMixerInput(input, 1);
-
-    private void MoveMixerInput(CueCardViewModel? input, int offset)
-    {
-        if (GuardIfLocked("sắp xếp nguồn") || input is null || SelectedPlaylist is null) return;
-        var oldIndex = SelectedPlaylist.Cues.IndexOf(input);
-        var newIndex = oldIndex + offset;
-        if (oldIndex < 0 || newIndex < 0 || newIndex >= SelectedPlaylist.Cues.Count) return;
-
-        SelectedPlaylist.Cues.Move(oldIndex, newIndex);
-        for (var i = 0; i < SelectedPlaylist.Cues.Count; i++)
-            SelectedPlaylist.Cues[i].Model.SortOrder = i;
-        RefreshFilter();
-        MixerPreviewInput = input;
-        StatusMessage = $"Đã sắp xếp nguồn: {input.Title}";
-    }
-
-    [RelayCommand]
-    private void OpenMixerInputSettings(CueCardViewModel? input)
-    {
-        if (GuardIfLocked("mở thuộc tính nguồn") || input is null) return;
-        var window = new Views.CueSettingsWindow
-        {
-            DataContext = new CueSettingsViewModel(input),
-            Owner = Application.Current.MainWindow
-        };
-        window.ShowDialog();
-    }
-
-    partial void OnMixerPreviewInputChanged(CueCardViewModel? oldValue, CueCardViewModel? newValue)
-    {
-        oldValue?.SetMixerPreviewState(false);
-        newValue?.SetMixerPreviewState(true);
-    }
-
-    partial void OnKaraokeNowTitleChanged(string value)
-    {
-        OnPropertyChanged(nameof(MixerPreviewTitle));
-        OnPropertyChanged(nameof(MixerProgramTitle));
-    }
-
-    partial void OnMixerProgramInputChanged(CueCardViewModel? oldValue, CueCardViewModel? newValue)
-    {
-        oldValue?.SetMixerProgramState(false);
-        newValue?.SetMixerProgramState(true);
-        oldValue?.CancelMixerProgramSeek();
-        if (ReferenceEquals(_mixerSeekingProgram, oldValue))
-            _mixerSeekingProgram = null;
-        if (ReferenceEquals(_mixerVolumeProgram, oldValue))
-            _mixerVolumeProgram = null;
-    }
-
-    [RelayCommand]
-    private async Task MixerCutAsync()
-        => await ExecuteMixerCutAsync("CUT", swapPreviewAndProgram: false);
-
-    [RelayCommand]
-    private async Task MixerSwapAsync()
-        => await ExecuteMixerCutAsync("SWAP", swapPreviewAndProgram: true);
-
-    private async Task ExecuteMixerCutAsync(string transition, bool swapPreviewAndProgram)
-    {
-        if (_videoPlayer.IsFrozen)
-        {
-            StatusMessage = $"MIXER {transition} blocked · OUTPUT FROZEN";
-            return;
-        }
-        if (IsMixerKaraokePreview)
-        {
-            MixerKaraokeTakeRequested?.Invoke(transition);
-            StatusMessage = $"MIXER {transition} → Karaoke";
-            return;
-        }
-        var target = MixerPreviewInput;
-        if (target is null)
-        {
-            StatusMessage = $"MIXER {transition} · no Preview input";
-            return;
-        }
-        if (!await _mixerTakeGate.WaitAsync(0))
-        {
-            StatusMessage = "MIXER take already in progress";
-            return;
-        }
-        var previousProgram = _videoPlayer.ActiveOwnerId is Guid ownerId
-            ? Playlists.SelectMany(playlist => playlist.Cues)
-                .FirstOrDefault(cue => cue.Model.Id == ownerId)
-            : null;
-        var takeVersion = Interlocked.Increment(ref _mixerTakeVersion);
-        _mixerTakeTargetId = target.Model.Id;
-        try
-        {
-            bool started = await StartMixerProgramAsync(transition, takeVersion, target);
-            if (started && swapPreviewAndProgram && IsMixerTakeCurrent(takeVersion)
-                && previousProgram is not null && !ReferenceEquals(previousProgram, target)
-                && MixerInputs.Contains(previousProgram))
-            {
-                MixerPreviewInput = previousProgram;
-                StatusMessage = $"MIXER SWAP · PVW {previousProgram.Title} · PGM {target.Title}";
-            }
-        }
-        finally
-        {
-            if (_mixerTakeTargetId == target.Model.Id)
-                _mixerTakeTargetId = null;
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerFadeAsync()
-    {
-        if (_videoPlayer.IsFrozen)
-        {
-            StatusMessage = "MIXER FADE blocked · OUTPUT FROZEN";
-            return;
-        }
-        if (IsMixerKaraokePreview)
-        {
-            MixerKaraokeTakeRequested?.Invoke("FADE");
-            StatusMessage = "MIXER FADE → Karaoke";
-            return;
-        }
-        var target = MixerPreviewInput;
-        if (target is null)
-        {
-            StatusMessage = "MIXER FADE · no Preview input";
-            return;
-        }
-        if (!await _mixerTakeGate.WaitAsync(0))
-        {
-            StatusMessage = "MIXER take already in progress";
-            return;
-        }
-        var takeVersion = Interlocked.Increment(ref _mixerTakeVersion);
-        _mixerTakeTargetId = target.Model.Id;
-        double transitionPhaseSeconds = Math.Clamp(MixerTransitionDurationMs, 100, 2000) / 2000d;
-
-        try
-        {
-            if (!await _videoPlayer.FadeProgramMaskAsync(true, transitionPhaseSeconds))
-            {
-                if (IsMixerTakeCurrent(takeVersion))
-                    StatusMessage = "MIXER FADE blocked · OUTPUT unavailable";
-                return;
-            }
-            await StartMixerProgramAsync("FADE", takeVersion, target);
-        }
-        catch
-        {
-            if (IsMixerTakeCurrent(takeVersion))
-                StatusMessage = "MIXER FADE failed";
-        }
-        finally
-        {
-            if (IsMixerFadeToBlack)
-            {
-                _videoPlayer.ClearProgramTransitionMask();
-            }
-            else if (!await _videoPlayer.FadeProgramMaskAsync(false, transitionPhaseSeconds))
-            {
-                _videoPlayer.ClearProgramTransitionMask();
-            }
-            if (_mixerTakeTargetId == target.Model.Id)
-                _mixerTakeTargetId = null;
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerToggleProgramPauseAsync()
-    {
-        var requestedProgram = GetActiveMixerProgram("PAUSE / RESUME");
-        if (requestedProgram is null) return;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-            {
-                StatusMessage = "MIXER PAUSE / RESUME cancelled - Program changed";
-                return;
-            }
-            var program = GetActiveMixerProgram("PAUSE / RESUME");
-            if (program is null) return;
-            await program.TogglePlayPauseCommand.ExecuteAsync(null);
-            StatusMessage = program.IsPaused
-                ? $"MIXER PROGRAM paused · {program.Title}"
-                : $"MIXER PROGRAM playing · {program.Title}";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerRestartProgramAsync()
-    {
-        var requestedProgram = GetActiveMixerProgram("RESTART");
-        if (requestedProgram is null) return;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-            {
-                StatusMessage = "MIXER RESTART cancelled - Program changed";
-                return;
-            }
-            var program = GetActiveMixerProgram("RESTART");
-            if (program is null) return;
-            bool restarted = program.RestartOnMixerProgram();
-            StatusMessage = restarted
-                ? $"MIXER PROGRAM restarted · {program.Title}"
-                : $"MIXER RESTART failed · {program.Title}";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerToggleProgramLoopAsync()
-    {
-        var requestedProgram = GetActiveMixerProgram("LOOP");
-        if (requestedProgram is null) return;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-            {
-                StatusMessage = "MIXER LOOP cancelled - Program changed";
-                return;
-            }
-            var program = GetActiveMixerProgram("LOOP");
-            if (program is null) return;
-            program.ToggleLoopCommand.Execute(null);
-            StatusMessage = program.IsMixerLoopEnabled
-                ? $"MIXER LOOP ON · {program.Title}"
-                : $"MIXER LOOP OFF · {program.Title}";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private void MixerBeginProgramSeek()
-    {
-        CancelMixerProgramSeek();
-        if (_mixerTakeGate.CurrentCount == 0) return;
-        var program = GetActiveMixerProgram("SEEK");
-        if (program is null) return;
-        _mixerSeekingProgram = program;
-        program.BeginMixerProgramSeek();
-    }
-
-    public void CancelMixerProgramSeek()
-    {
-        var program = _mixerSeekingProgram;
-        _mixerSeekingProgram = null;
-        program?.CancelMixerProgramSeek();
-    }
-
-    public async Task<bool> SeekMixerProgramAsync(double normalizedPosition)
-    {
-        var requestedProgram = _mixerSeekingProgram;
-        _mixerSeekingProgram = null;
-        if (requestedProgram is null) return false;
-
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-                return false;
-            var program = GetActiveMixerProgram("SEEK");
-            return program is not null && program.SeekOnMixerProgram(normalizedPosition);
-        }
-        finally
-        {
-            requestedProgram.CancelMixerProgramSeek();
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerSkipBackwardAsync() => await MixerSkipProgramAsync(-5);
-
-    [RelayCommand]
-    private async Task MixerSkipForwardAsync() => await MixerSkipProgramAsync(5);
-
-    private async Task MixerSkipProgramAsync(double seconds)
-    {
-        var requestedProgram = GetActiveMixerProgram("SKIP");
-        if (requestedProgram is null) return;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-            {
-                StatusMessage = "MIXER SKIP cancelled - Program changed";
-                return;
-            }
-            var program = GetActiveMixerProgram("SKIP");
-            if (program is null) return;
-            if (program.SkipOnMixerProgram(seconds))
-                StatusMessage = $"MIXER SKIP {(seconds < 0 ? "-" : "+")}{Math.Abs(seconds):0}s - {program.Title}";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    [RelayCommand]
-    private async Task MixerToggleProgramMuteAsync()
-    {
-        var requestedProgram = GetActiveMixerProgram("MUTE");
-        if (requestedProgram is null) return;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram))
-            {
-                StatusMessage = "MIXER MUTE cancelled - Program changed";
-                return;
-            }
-            if (GetActiveMixerProgram("MUTE") is null) return;
-            _videoPlayer.SetMuted(!_videoPlayer.IsMuted);
-            IsMixerProgramMuted = _videoPlayer.IsMuted;
-            StatusMessage = IsMixerProgramMuted
-                ? $"MIXER PROGRAM muted - {requestedProgram.Title}"
-                : $"MIXER PROGRAM audio on - {requestedProgram.Title}";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    public async Task<bool> SetMixerProgramVolumeAsync(double volume)
-    {
-        var requestedProgram = _mixerVolumeProgram;
-        _mixerVolumeProgram = null;
-        if (requestedProgram is null) return false;
-        await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (!ReferenceEquals(MixerProgramInput, requestedProgram)
-                || GetActiveMixerProgram("VOLUME") is null)
-                return false;
-            requestedProgram.Volume = Math.Clamp(volume, 0, 1);
-            return true;
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    public void BeginMixerProgramVolumeEdit()
-    {
-        CancelMixerProgramVolumeEdit();
-        if (_mixerTakeGate.CurrentCount == 0) return;
-        _mixerVolumeProgram = GetActiveMixerProgram("VOLUME");
-    }
-
-    public void CancelMixerProgramVolumeEdit()
-        => _mixerVolumeProgram = null;
-
-    [RelayCommand]
-    private async Task MixerToggleFadeToBlackAsync()
-    {
-        bool toBlack = !IsMixerFadeToBlack;
-        if (_videoPlayer.IsFrozen)
-        {
-            _videoPlayer.SetBlackout(toBlack);
-            IsMixerFadeToBlack = toBlack;
-            IsLedBlackout = _videoPlayer.IsBlackout;
-            StatusMessage = toBlack
-                ? "MIXER FTB · instant while OUTPUT FROZEN"
-                : "MIXER FTB released · OUTPUT remains FROZEN";
-            return;
-        }
-
-        if (toBlack && !await _mixerTakeGate.WaitAsync(0))
-        {
-            _videoPlayer.SetBlackout(true);
-            IsMixerFadeToBlack = true;
-            IsLedBlackout = _videoPlayer.IsBlackout;
-            StatusMessage = "MIXER FTB · instant while TAKE completes behind black";
-            return;
-        }
-        if (!toBlack)
-            await _mixerTakeGate.WaitAsync();
-        try
-        {
-            if (toBlack)
-            {
-                await _videoPlayer.FadeProgramMaskAsync(true, 0.35);
-                _videoPlayer.SetBlackout(true);
-                IsMixerFadeToBlack = true;
-                IsLedBlackout = _videoPlayer.IsBlackout;
-                _videoPlayer.ClearProgramTransitionMask();
-                StatusMessage = "MIXER FTB · Program faded to black";
-            }
-            else
-            {
-                await _videoPlayer.FadeProgramMaskAsync(true, 0);
-                _videoPlayer.SetBlackout(false);
-                IsMixerFadeToBlack = false;
-                IsLedBlackout = _videoPlayer.IsBlackout;
-                if (!await _videoPlayer.FadeProgramMaskAsync(false, 0.35))
-                    _videoPlayer.ClearProgramTransitionMask();
-                StatusMessage = "MIXER FTB released";
-            }
-        }
-        catch
-        {
-            _videoPlayer.ClearProgramTransitionMask();
-            StatusMessage = "MIXER FTB failed";
-        }
-        finally
-        {
-            _mixerTakeGate.Release();
-        }
-    }
-
-    private CueCardViewModel? GetActiveMixerProgram(string action)
-    {
-        var program = MixerProgramInput;
-        if (!_videoPlayer.IsOutputArmed || program is null
-            || _videoPlayer.ActiveOwnerId != program.Model.Id)
-        {
-            StatusMessage = $"MIXER {action} · no active Program";
-            return null;
-        }
-        if (_videoPlayer.IsFrozen)
-        {
-            StatusMessage = $"MIXER {action} blocked · OUTPUT FROZEN";
-            return null;
-        }
-        return program;
-    }
-
-    private async Task<bool> StartMixerProgramAsync(
-        string transition,
-        long takeVersion,
-        CueCardViewModel target)
-    {
-        if (!IsMixerTakeCurrent(takeVersion)) return false;
-
-        var previousOwnerId = _videoPlayer.ActiveOwnerId;
-        var previous = previousOwnerId is Guid ownerId
-            ? Playlists.SelectMany(playlist => playlist.Cues)
-                .FirstOrDefault(cue => cue.Model.Id == ownerId)
-            : null;
-        double previousPosition = previous is not null ? _videoPlayer.GetPosition() : 0;
-
-        if (!await target.PreparePlaybackAsync())
-        {
-            if (IsMixerTakeCurrent(takeVersion))
-                StatusMessage = $"MIXER {transition} failed · {target.Title}";
-            return false;
-        }
-        if (!IsMixerTakeCurrent(takeVersion)) return false;
-
-        bool started = await StartPreparedMixerCueAsync(target);
-        if (!IsMixerTakeCurrent(takeVersion)) return false;
-        if (!started)
-        {
-            bool restored = false;
-            if (previous is not null && !ReferenceEquals(previous, target) && !_videoPlayer.IsFrozen)
-            {
-                bool preparedPrevious = await previous.PreparePlaybackAsync();
-                if (!IsMixerTakeCurrent(takeVersion)) return false;
-
-                if (preparedPrevious)
-                {
-                    restored = await StartPreparedMixerCueAsync(previous);
-                    if (!IsMixerTakeCurrent(takeVersion)) return false;
-                }
-
-                if (restored && previousPosition > 0.01)
-                {
-                    if (!IsMixerTakeCurrent(takeVersion)) return false;
-                    _videoPlayer.Seek(previousPosition);
-                    if (!IsMixerTakeCurrent(takeVersion)) return false;
-                }
-            }
-
-            if (!IsMixerTakeCurrent(takeVersion)) return false;
-            if (restored)
-            {
-                MixerProgramInput = previous;
-                StatusMessage = $"MIXER {transition} failed · restored {previous!.Title}";
-            }
-            else if (!_videoPlayer.IsFrozen && !_videoPlayer.IsSafeScene &&
-                     _videoPlayer.ActiveTestPattern is null)
-            {
-                _videoPlayer.ShowSafeScene(Settings.Current.EmergencySafeSceneImagePath);
-                IsSafeScene = _videoPlayer.IsSafeScene;
-                StatusMessage = $"MIXER {transition} failed · SAFE SCENE";
-            }
-            else
-            {
-                StatusMessage = $"MIXER {transition} failed · {target.Title}";
-            }
-            return false;
-        }
-
-        foreach (var other in Playlists.SelectMany(playlist => playlist.Cues)
-                     .Where(cue => !ReferenceEquals(cue, target)
-                         && (cue.IsPlaying || cue.IsPaused)).ToArray())
-            other.MarkReplacedOnMixerProgram();
-
-        MixerProgramInput = target;
-        IsMixerKaraokeProgram = false;
-        if (IsKaraokeOutputOn)
-            SetKaraokeOutputOn(false);
-        StatusMessage = $"MIXER {transition} → {target.Title}";
-        return true;
-    }
-
-    public void SetMixerKaraokeProgramActive(bool active)
-    {
-        IsMixerKaraokeProgram = active;
-        if (active)
-        {
-            foreach (var cue in Playlists.SelectMany(playlist => playlist.Cues)
-                         .Where(cue => cue.IsPlaying || cue.IsPaused).ToArray())
-                cue.MarkReplacedOnMixerProgram();
-            MixerProgramInput = null;
-            IsOutputPlaying = true;
-        }
-        OnPropertyChanged(nameof(MixerProgramTitle));
-    }
-
-    private bool IsMixerTakeCurrent(long takeVersion)
-        => Volatile.Read(ref _mixerTakeVersion) == takeVersion && !_videoPlayer.IsFrozen;
-
-    private async Task<bool> StartPreparedMixerCueAsync(CueCardViewModel cue)
-    {
-        _mixerStartingCueId = cue.Model.Id;
-        try
-        {
-            return await cue.StartPreparedOnMixerProgramAsync();
-        }
-        finally
-        {
-            if (_mixerStartingCueId == cue.Model.Id)
-                _mixerStartingCueId = null;
-        }
-    }
-
-    private void InvalidateMixerTake()
-    {
-        Interlocked.Increment(ref _mixerTakeVersion);
-        _videoPlayer.CancelPendingProgramStart();
-    }
-
-    public void CancelMixerTakeForExternalProgramChange()
-        => InvalidateMixerTake();
-
-    [RelayCommand]
-    private async Task RunLedPreflightAsync()
-    {
-        var failures = new List<string>();
-        var warnings = new List<string>();
-        ValidateAllMedia();
-
-        var screen = SelectedVideoScreen;
-        if (screen is null || !VideoScreens.Any(item => item.DeviceName == screen.DeviceName))
-            failures.Add("output screen unavailable");
-
-        var profile = SelectedLedProfile;
-        if (profile is null || profile.CanvasWidth < 64 || profile.CanvasHeight < 64)
-            failures.Add("invalid LED profile");
-        else if (screen is not null
-                 && (profile.CanvasWidth != screen.Screen.Bounds.Width
-                     || profile.CanvasHeight != screen.Screen.Bounds.Height))
-            warnings.Add($"canvas {profile.CanvasWidth}x{profile.CanvasHeight} differs from screen {screen.Screen.Bounds.Width}x{screen.Screen.Bounds.Height}");
-
-        if (MissingMediaCount > 0)
-            failures.Add($"{MissingMediaCount} missing media file(s)");
-
-        var visualMedia = Playlists
-            .Where(playlist => !playlist.IsKaraoke)
-            .SelectMany(playlist => playlist.Cues)
-            .Where(cue => MetadataService.IsVideoFormat(cue.Model.FilePath))
-            .Select(cue => cue.Model.FilePath)
-            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        int prepareFailed = 0;
-        for (int i = 0; i < visualMedia.Length; i++)
-        {
-            StatusMessage = $"LED preflight · checking {i + 1}/{visualMedia.Length}";
-            if (!await _videoPlayer.PrepareAsync(visualMedia[i]))
-                prepareFailed++;
-        }
-        if (prepareFailed > 0)
-            failures.Add($"{prepareFailed} video/image file(s) failed to prepare");
-
-        if (failures.Count > 0)
-            LedPreflightStatus = $"FAIL · {string.Join("; ", failures)}";
-        else if (warnings.Count > 0)
-            LedPreflightStatus = $"WARNING · {string.Join("; ", warnings)}";
-        else
-            LedPreflightStatus = $"PASS · {visualMedia.Length} visual media checked";
-
-        StatusMessage = $"LED PREFLIGHT: {LedPreflightStatus}";
-    }
-
-    partial void OnIsKaraokeSingleScreenTestChanged(bool value)
-    {
-        Settings.Current.KaraokeSingleScreenTest = value;
-        _ = Settings.SaveAsync();
-        RefreshKaraokeSingleScreenTestLabel();
-        RefreshKaraokeStatusUi();
-        StatusMessage = value
-            ? "Karaoke Test 1 màn: ON — OUTPUT mở cửa sổ trên cùng màn"
-            : "Karaoke Test 1 màn: OFF — OUTPUT fullscreen màn đã chọn";
-    }
-
-    private void RefreshKaraokeSingleScreenTestLabel()
-    {
-        KaraokeSingleScreenTestLabel = IsKaraokeSingleScreenTest ? "Test 1 màn: ON" : "Test 1 màn: OFF";
-    }
-
-    [RelayCommand]
-    private void ToggleKaraokeSingleScreenTest()
-    {
-        if (GuardIfLocked("change Karaoke screen mode")) return;
-        IsKaraokeSingleScreenTest = !IsKaraokeSingleScreenTest;
-    }
-
-    partial void OnKaraokeSessionIdChanged(string value)
-    {
-        RebuildKaraokeUrls();
-        Settings.Current.KaraokeSessionId = value?.Trim() ?? string.Empty;
-        if (IsUsingDefaultSession)
-            Settings.Current.KaraokeDefaultSessionId = Settings.Current.KaraokeSessionId;
-        _ = Settings.SaveDebouncedAsync();
-        RefreshKaraokeStatusUi();
-    }
-
-    partial void OnKaraokeSessionPasswordChanged(string value)
-    {
-        var pwd = value?.Trim() ?? string.Empty;
-        Settings.Current.KaraokeSessionPassword = pwd;
-        if (IsUsingDefaultSession)
-            Settings.Current.KaraokeDefaultPassword = pwd;
-        _ = Settings.SaveDebouncedAsync();
-        RebuildKaraokeUrls();
-        if (IsKaraokeOutputOn)
-            StatusMessage = "Đã thay đổi mã PIN · bấm SYNC để áp dụng lên màn chiếu";
-    }
-
-    partial void OnKaraokeDefaultSessionIdChanged(string value)
-    {
-        Settings.Current.KaraokeDefaultSessionId = value?.Trim() ?? "MIXH88";
-        _ = Settings.SaveDebouncedAsync();
-    }
-
-    partial void OnKaraokeDefaultPasswordChanged(string value)
-    {
-        Settings.Current.KaraokeDefaultPassword = value?.Trim() ?? "1234";
-        _ = Settings.SaveDebouncedAsync();
-    }
-
-    private void RebuildKaraokeUrls(bool commitToHub = false)
-    {
-        bool useLocal = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning;
-        var baseRemote = useLocal
-            ? $"{_localServer.LocalBaseUrl}/remote?session="
-            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokeRemoteBaseUrl)
-                ? "https://huy.sale/remote?session="
-                : Settings.Current.KaraokeRemoteBaseUrl);
-        var playerBase = useLocal
-            ? $"{_localServer.LocalBaseUrl}/player"
-            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokePlayerUrl)
-                ? "https://huy.sale/player"
-                : Settings.Current.KaraokePlayerUrl.Trim());
-
-        var session = (KaraokeSessionId ?? string.Empty).Trim();
-        // Cho phép dán full URL remote — tách session
-        if (session.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-        {
-            var sid = ExtractSessionFromUrl(session);
-            if (!string.IsNullOrEmpty(sid) && !string.Equals(sid, KaraokeSessionId, StringComparison.Ordinal))
-            {
-                KaraokeSessionId = sid;
-                return;
-            }
-            if (!string.IsNullOrEmpty(sid))
-                session = sid;
-        }
-
-        var remoteBase = StripQueryParams(
-            baseRemote,
-            "session", "token", "op", "operator", "host", "embed", "ui", "layout", "autonext", "pwd", "pin");
-        KaraokeRemoteUrl = AppendOrReplaceQuery(remoteBase, "session", session);
-
-        // Operator desk flags — KTV remote ẩn QR/share khi embed ShowCue
-        if (!string.IsNullOrEmpty(session))
-        {
-            KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "op", "1");
-            KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "host", "showcue");
-            KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "embed", "1");
-        }
-
-        // UI layout remote: phone (mobile) | pc (desktop)
-        KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "ui", "pc");
-        KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "autonext", KaraokeAutoNextEnabled ? "1" : "0");
-
-        var pwd = (KaraokeSessionPassword ?? string.Empty).Trim();
-        if (!string.IsNullOrEmpty(pwd))
-        {
-            // Tự động chuyển mật khẩu vào URL remote của operator để người dùng PC không phải gõ lại
-            KaraokeRemoteUrl = AppendOrReplaceQuery(KaraokeRemoteUrl, "pwd", pwd);
-        }
-
-        // Chỉ tạo một player master cho PROGRAM; Mixer PREVIEW không chạy WebView.
-        var player = StripQueryParams(playerBase, "session", "token", "embed", "host", "master", "preview", "pwd", "pin");
-        if (!string.IsNullOrEmpty(session))
-        {
-            player = AppendOrReplaceQuery(player, "session", session);
-            player = AppendOrReplaceQuery(player, "embed", "1");
-            player = AppendOrReplaceQuery(player, "host", "showcue");
-        }
-        KaraokePlayerUrl = AppendOrReplaceQuery(player, "master", "1");
-        KaraokePlayerUrl = AppendOrReplaceQuery(KaraokePlayerUrl, "autonext", KaraokeAutoNextEnabled ? "1" : "0");
-        if (!string.IsNullOrEmpty(pwd))
-        {
-            KaraokePlayerUrl = AppendOrReplaceQuery(KaraokePlayerUrl, "pwd", pwd);
-        }
-
-        // Always build a clean guest share URL (never leak operator flags ?op=1&ui=pc to guest phones)
-        if (useLocal && !string.IsNullOrEmpty(session))
-        {
-            if (commitToHub)
-                _localServer.EnsureSessionRegistered(session, pwd);
-            var lanHost = string.IsNullOrWhiteSpace(_localServer.LanBaseUrl)
-                ? _localServer.LocalBaseUrl
-                : _localServer.LanBaseUrl;
-            var shareUrl = AppendOrReplaceQuery($"{lanHost}/remote", "session", session);
-            if (!string.IsNullOrEmpty(pwd))
-                shareUrl = AppendOrReplaceQuery(shareUrl, "pwd", pwd);
-            KaraokeShareUrl = shareUrl;
-            ConnectedRemoteCount = _localServer.GetRemoteClientCount(session);
-        }
-        else
-        {
-            var guestUrl = AppendOrReplaceQuery(remoteBase, "session", session);
-            if (!string.IsNullOrEmpty(pwd))
-                guestUrl = AppendOrReplaceQuery(guestUrl, "pwd", pwd);
-            KaraokeShareUrl = guestUrl;
-            ConnectedRemoteCount = 0;
-        }
-    }
-
-    /// <summary>
-    /// Ensure session + rebuild URLs + save — without navigating WebViews.
-    /// Used when opening output so we can order: player master → remote.
-    /// </summary>
-    public void PrepareKaraokeSessionSilent()
-    {
-        EnsureKaraokeSessionId();
-        RebuildKaraokeUrls(commitToHub: true);
-        Settings.Current.KaraokeSessionId = KaraokeSessionId?.Trim() ?? string.Empty;
-        _ = Settings.SaveAsync();
-        RefreshKaraokeStatusUi();
-        StatusMessage = string.IsNullOrWhiteSpace(KaraokeSessionId)
-            ? "Karaoke: chưa có session"
-            : $"Karaoke session: {KaraokeSessionId} · chuẩn bị player…";
-    }
-
-    /// <summary>Cập nhật state khi bật/tắt màn OUTPUT karaoke (gọi từ MainWindow).</summary>
-    public void SetKaraokeOutputOn(bool on)
-    {
-        IsKaraokeOutputOn = on;
-        OnPropertyChanged(nameof(CanTurnOffExternalOutput));
-        if (!on)
-            IsMixerKaraokeProgram = false;
-        if (!on)
-        {
-            KaraokeMasterReady = false;
-            KaraokeNowTitle = "—";
-        }
-        RefreshKaraokeStatusUi();
-        StatusMessage = on
-            ? $"Karaoke ON · session {KaraokeSessionId}"
-            : "Karaoke OFF";
-        if (on)
-            _videoPlayer.EnsureOutputArmed();
-        else
-            _videoPlayer.SetOutputEnabled(IsVideoOutputEnabled);
-    }
-
-    /// <summary>Bridge từ player: ready / playing / idle / paused.</summary>
-    public void ApplyKaraokeBridgeState(string? action, string? title)
-    {
-        if (string.IsNullOrWhiteSpace(action)) return;
-        var a = action.Trim();
-
-        if (a.Equals("ready", StringComparison.OrdinalIgnoreCase))
-        {
-            KaraokeMasterReady = true;
-            if (string.IsNullOrWhiteSpace(KaraokeNowTitle) || KaraokeNowTitle == "—")
-                KaraokeNowTitle = "Sẵn sàng";
-        }
-        else if (a.Equals("playing", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("play", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("resumed", StringComparison.OrdinalIgnoreCase))
-        {
-            KaraokeMasterReady = true;
-            if (!string.IsNullOrWhiteSpace(title))
-                KaraokeNowTitle = title.Trim();
-            else if (KaraokeNowTitle.StartsWith("⏸", StringComparison.Ordinal))
-                KaraokeNowTitle = KaraokeNowTitle.TrimStart('⏸', ' ');
-        }
-        else if (a.Equals("paused", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("pause", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrWhiteSpace(title))
-                KaraokeNowTitle = title.Trim();
-            else if (KaraokeNowTitle != "—" && !KaraokeNowTitle.StartsWith("⏸"))
-                KaraokeNowTitle = $"⏸ {KaraokeNowTitle}";
-        }
-        else if (a.Equals("idle", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("ended", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("stopped", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
-                 a.Equals("empty", StringComparison.OrdinalIgnoreCase))
-        {
-            KaraokeNowTitle = "Idle";
-        }
-
-        RefreshKaraokeStatusUi();
-    }
-
-    public void RefreshKaraokeStatusUi()
-    {
-        var session = string.IsNullOrWhiteSpace(KaraokeSessionId) ? "—" : KaraokeSessionId.Trim();
-        var output = IsKaraokeOutputOn ? "PROGRAM LIVE" : "PROGRAM OFF";
-        var master = !IsKaraokeOutputOn
-            ? "chưa mở"
-            : (KaraokeMasterReady ? "player sẵn sàng" : "đang tải…");
-        var autoNext = KaraokeAutoNextEnabled ? "AUTO ON" : "AUTO OFF";
-        var apiTag = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning
-            ? $"API:{_localServer.Port}"
-            : "RemoteAPI";
-        KaraokeStatusText = $"Phòng {session} · {output} ({master}) · {autoNext} · {apiTag}";
-        KaraokeOnOffLabel = IsKaraokeOutputOn ? "KARAOKE OFF" : "KARAOKE ON";
-        KaraokeOnOffIsDanger = IsKaraokeOutputOn;
-        KaraokeAutoNextLabel = KaraokeAutoNextEnabled ? "AUTO: ON" : "AUTO: OFF";
-        OnPropertyChanged(nameof(CanTurnOffExternalOutput));
-        RefreshKaraokeSingleScreenTestLabel();
-    }
-
-    [RelayCommand]
-    private void ToggleKaraokeAutoNext()
-    {
-        if (GuardIfLocked("change Karaoke auto-next")) return;
-        KaraokeAutoNextEnabled = !KaraokeAutoNextEnabled;
-        KaraokeAutoNextLabel = KaraokeAutoNextEnabled ? "AUTO: ON" : "AUTO: OFF";
-        Settings.Current.KaraokeAutoNextEnabled = KaraokeAutoNextEnabled;
-        _ = Settings.SaveAsync();
-        RebuildKaraokeUrls();
-        RefreshKaraokeStatusUi();
-        KaraokeAutoNextChanged?.Invoke(this, EventArgs.Empty);
-        StatusMessage = KaraokeAutoNextEnabled
-            ? "WebView: tự động chuyển bài ON"
-            : "WebView: tự động chuyển bài OFF";
-    }
-
-    /// <summary>Đảm bảo session và mật khẩu hợp lệ (ShowCue + KTV chung mã).</summary>
-    public string EnsureKaraokeSessionId()
-    {
-        var session = (KaraokeSessionId ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(session) || session.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-        {
-            if (session.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-            {
-                var sid = ExtractSessionFromUrl(session);
-                if (!string.IsNullOrEmpty(sid))
-                {
-                    KaraokeSessionId = sid;
-                    return sid;
-                }
-            }
-
-            if (Settings.Current.KaraokeUseDefaultSession)
-            {
-                IsUsingDefaultSession = true;
-                KaraokeSessionId = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultSessionId) ? "MIXH88" : Settings.Current.KaraokeDefaultSessionId;
-                KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
-                return KaraokeSessionId;
-            }
-
-            KaraokeSessionId = GenerateKaraokeSessionId();
-            KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
-            return KaraokeSessionId;
-        }
-        return session;
-    }
-
-    private static string GenerateKaraokeSessionId()
-    {
-        const string chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-        Span<char> span = stackalloc char[6];
-        for (var i = 0; i < span.Length; i++)
-            span[i] = chars[Random.Shared.Next(chars.Length)];
-        return new string(span);
-    }
-
-    private static string StripQueryParams(string url, params string[] keys)
-    {
-        if (string.IsNullOrWhiteSpace(url) || keys.Length == 0) return url;
-        try
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-                return url;
-            var parts = (uri.Query.TrimStart('?'))
-                .Split('&', StringSplitOptions.RemoveEmptyEntries)
-                .Where(p =>
-                {
-                    var name = p.Split('=', 2)[0];
-                    return !keys.Any(k => name.Equals(k, StringComparison.OrdinalIgnoreCase));
-                })
-                .ToList();
-            var ub = new UriBuilder(uri) { Query = parts.Count == 0 ? "" : string.Join("&", parts) };
-            // UriBuilder may leave trailing '?' — normalize
-            var s = ub.Uri.ToString();
-            return s.EndsWith('?') ? s.TrimEnd('?') : s;
-        }
-        catch
-        {
-            return url;
-        }
-    }
-
-    private static string AppendOrReplaceQuery(string url, string key, string value)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return url;
-        try
-        {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            {
-                var sep = url.Contains('?') ? '&' : '?';
-                return $"{url}{sep}{key}={Uri.EscapeDataString(value ?? "")}";
-            }
-            var parts = (uri.Query.TrimStart('?'))
-                .Split('&', StringSplitOptions.RemoveEmptyEntries)
-                .Where(p => !p.StartsWith($"{key}=", StringComparison.OrdinalIgnoreCase))
-                .ToList();
-            parts.Add($"{key}={Uri.EscapeDataString(value ?? "")}");
-            var ub = new UriBuilder(uri) { Query = string.Join("&", parts) };
-            return ub.Uri.ToString();
-        }
-        catch
-        {
-            var sep = url.Contains('?') ? '&' : '?';
-            return $"{url}{sep}{key}={Uri.EscapeDataString(value ?? "")}";
-        }
-    }
-
-    private static string? ExtractSessionFromUrl(string url)
-    {
-        try
-        {
-            var uri = new Uri(url);
-            var q = uri.Query.TrimStart('?');
-            foreach (var part in q.Split('&', StringSplitOptions.RemoveEmptyEntries))
-            {
-                var kv = part.Split('=', 2);
-                if (kv.Length == 2 && kv[0].Equals("session", StringComparison.OrdinalIgnoreCase))
-                    return Uri.UnescapeDataString(kv[1]);
-            }
-        }
-        catch { /* ignore */ }
-        return null;
-    }
-
-    [RelayCommand]
-    private void ApplyKaraokeSession()
-    {
-        if (GuardIfLocked("change Karaoke session")) return;
-        if (RejectKaraokeSourceChangeWhileFrozen()) return;
-
-        EnsureKaraokeSessionId();
-        RebuildKaraokeUrls(commitToHub: true);
-        Settings.Current.KaraokeSessionId = KaraokeSessionId?.Trim() ?? string.Empty;
-        Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword?.Trim() ?? string.Empty;
-        _ = Settings.SaveAsync();
-        KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
-        RefreshKaraokeStatusUi();
-        StatusMessage = string.IsNullOrWhiteSpace(KaraokeSessionId)
-            ? "Karaoke: chưa có session — bấm KARAOKE ON"
-            : $"Karaoke session: {KaraokeSessionId} · đã đồng bộ URL (operator)";
-    }
-
-    /// <summary>Chuyển sang session mặc định đã cấu hình sẵn kèm mật khẩu bảo vệ.</summary>
-    [RelayCommand]
-    private void UseDefaultKaraokeSession()
-    {
-        if (GuardIfLocked("change Karaoke session")) return;
-        if (RejectKaraokeSourceChangeWhileFrozen()) return;
-
-        IsUsingDefaultSession = true;
-        Settings.Current.KaraokeUseDefaultSession = true;
-        KaraokeSessionId = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultSessionId) ? "MIXH88" : Settings.Current.KaraokeDefaultSessionId;
-        KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
-        KaraokeMasterReady = false;
-        KaraokeNowTitle = "—";
-        RebuildKaraokeUrls(commitToHub: true);
-        Settings.Current.KaraokeSessionId = KaraokeSessionId;
-        Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword;
-        _ = Settings.SaveAsync();
-        KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
-        RefreshKaraokeStatusUi();
-        StatusMessage = $"Session mặc định: {KaraokeSessionId} · PIN: {KaraokeSessionPassword}";
-    }
-
-    /// <summary>Tạo session ngẫu nhiên mới (operator). Không share link.</summary>
-    [RelayCommand]
-    private void NewKaraokeSession()
-    {
-        if (GuardIfLocked("create Karaoke session")) return;
-        if (RejectKaraokeSourceChangeWhileFrozen()) return;
-
-        IsUsingDefaultSession = false;
-        Settings.Current.KaraokeUseDefaultSession = false;
-        KaraokeSessionId = GenerateKaraokeSessionId();
-        KaraokeSessionPassword = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultPassword) ? "1234" : Settings.Current.KaraokeDefaultPassword;
-        KaraokeMasterReady = false;
-        KaraokeNowTitle = "—";
-        RebuildKaraokeUrls(commitToHub: true);
-        Settings.Current.KaraokeSessionId = KaraokeSessionId;
-        Settings.Current.KaraokeSessionPassword = KaraokeSessionPassword;
-        _ = Settings.SaveAsync();
-        KaraokeUrlsChanged?.Invoke(this, EventArgs.Empty);
-        RefreshKaraokeStatusUi();
-        StatusMessage = $"Session ngẫu nhiên mới: {KaraokeSessionId} · PIN: {KaraokeSessionPassword}";
-    }
-
-    private bool RejectKaraokeSourceChangeWhileFrozen()
-    {
-        if (!_videoPlayer.IsFrozen) return false;
-        StatusMessage = "OUTPUT FROZEN · hãy UNFREEZE trước khi đổi Karaoke session";
-        return true;
-    }
-
-    /// <summary>1 nút: bật/tắt full karaoke desk (session + màn + remote).</summary>
-    [RelayCommand]
-    private void ToggleKaraokeOnOff()
-    {
-        KaraokeToggleOutputRequested?.Invoke(this, EventArgs.Empty);
-    }
-
-    [RelayCommand]
-    private void CopyKaraokeRemoteUrl()
-    {
-        // Operator only — không khuyến khích share khách
-        try
-        {
-            System.Windows.Clipboard.SetText(KaraokeRemoteUrl);
-            StatusMessage = "⚠ Đã copy link operator — KHÔNG gửi khách";
-        }
-        catch { StatusMessage = "Không copy được clipboard"; }
-    }
-
-    /// <summary>
-    /// Karaoke-only startup. Legacy media playlists remain loadable for data compatibility.
-    /// </summary>
-    private void EnsureDefaultPlaylists()
-    {
-        var karaoke = EnsureKaraokeTab(select: false);
-        SelectedPlaylist = karaoke;
-        ActiveWorkspace = WorkspaceMode.Show;
-    }
-
-    /// <summary>Create Karaoke Web playlist tab if missing.</summary>
-    private PlaylistViewModel EnsureKaraokeTab(bool select)
-    {
-        var existing = Playlists.FirstOrDefault(p => p.Type == PlaylistType.Karaoke);
-        if (existing is null)
-        {
-            existing = new PlaylistViewModel(new PlaylistModel
-            {
-                Name = "🌐 Karaoke Web",
-                Type = PlaylistType.Karaoke
-            });
-            Playlists.Add(existing);
-        }
-
-        if (select)
-            SelectedPlaylist = existing;
-
-        return existing;
-    }
-
-    // ─── Commands ─────────────────────────────────────────────────
+    // ─── Commands & Guarding ──────────────────────────────────────
 
     private bool GuardIfLocked(string action)
     {
@@ -2049,7 +294,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     partial void OnIsLiveModeChanged(bool value)
     {
-        // Laptop không sleep / tắt màn khi live (cưới, HN, YEP)
         SleepPreventer.SetActive(value);
 
         if (value)
@@ -2090,23 +334,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ValidateAllMedia()
     {
-        int missing = 0;
         foreach (var p in Playlists)
         {
             foreach (var c in p.Cues)
-            {
                 c.RefreshMediaStatus();
-                if (c.IsMediaMissing && !string.IsNullOrWhiteSpace(c.Model.FilePath))
-                    missing++;
-                else if (c.IsMediaMissing && string.IsNullOrWhiteSpace(c.Model.FilePath))
-                { /* empty card — không tính */ }
-                else if (c.IsMediaMissing)
-                    missing++;
-            }
         }
 
-        // Chỉ đếm card có path nhưng file không tồn tại
-        missing = Playlists.SelectMany(p => p.Cues)
+        int missing = Playlists.SelectMany(p => p.Cues)
             .Count(c => !string.IsNullOrWhiteSpace(c.Model.FilePath) && c.IsMediaMissing);
 
         MissingMediaCount = missing;
@@ -2182,7 +416,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     if (status == "MISSING")
                         sb.AppendLine($"     ⚠ FILE THIẾU: {file}");
                     else if (!string.IsNullOrWhiteSpace(file))
-                        sb.AppendLine($"     File   : {System.IO.Path.GetFileName(file)}");
+                        sb.AppendLine($"     File   : {Path.GetFileName(file)}");
                 }
             }
         }
@@ -2195,7 +429,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         await File.WriteAllTextAsync(dlg.FileName, sb.ToString(), Encoding.UTF8);
-        StatusMessage = $"Đã export setlist: {System.IO.Path.GetFileName(dlg.FileName)}";
+        StatusMessage = $"Đã export setlist: {Path.GetFileName(dlg.FileName)}";
     }
 
     private static string Csv(string? s)
@@ -2208,7 +442,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private static string SanitizeFileName(string name)
     {
-        foreach (var c in System.IO.Path.GetInvalidFileNameChars())
+        foreach (var c in Path.GetInvalidFileNameChars())
             name = name.Replace(c, '_');
         return string.IsNullOrWhiteSpace(name) ? "show" : name.Trim();
     }
@@ -2271,13 +505,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ApplyNowNextFromCue(CueCardViewModel current, CueCardViewModel? next)
     {
         NowTitle = current.IsPaused ? $"⏸ {current.Title}" : current.Title;
-        // Remaining already like "-1:23" — strip minus for display
         var rem = current.Remaining?.TrimStart('-') ?? "0:00";
         NowRemaining = rem;
         NextTitle = next?.Title ?? "(hết playlist)";
         NowIsPlaying = current.IsPlaying;
         NowNotes = string.IsNullOrWhiteSpace(current.Notes) ? string.Empty : current.Notes!.Trim();
-        // Parse remaining roughly for urgency
         NowIsUrgent = current.IsPlaying && TryParseRemainingSeconds(rem, out var sec) && sec <= 15;
     }
 
@@ -2417,7 +649,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SyncProjectModel();
         await _project.SaveAsync();
         RememberRecentProject(_project.CurrentFilePath);
-        StatusMessage = $"Đã lưu: {System.IO.Path.GetFileName(_project.CurrentFilePath)}";
+        StatusMessage = $"Đã lưu: {Path.GetFileName(_project.CurrentFilePath)}";
     }
 
     [RelayCommand]
@@ -2432,7 +664,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (dlg.ShowDialog() != true) return;
         SyncProjectModel();
         await _project.SaveAsAsync(dlg.FileName);
-        ProjectName = System.IO.Path.GetFileNameWithoutExtension(dlg.FileName);
+        ProjectName = Path.GetFileNameWithoutExtension(dlg.FileName);
         RememberRecentProject(dlg.FileName);
         StatusMessage = $"Đã lưu: {dlg.FileName}";
     }
@@ -2467,393 +699,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _ = Settings.SaveAsync();
     }
 
-    // ─── Live GO / NEXT / PREV / số 1–9 ───────────────────────────
-
-    /// <summary>Đưa một cue vào trạng thái chờ. GO luôn ưu tiên cue này.</summary>
-    [RelayCommand]
-    private void SelectCue(CueCardViewModel? cue)
-    {
-        if (cue is null || SelectedPlaylist is null || !SelectedPlaylist.Cues.Contains(cue))
-            return;
-
-        SelectedCue = cue;
-        if (string.IsNullOrWhiteSpace(cue.Model.FilePath))
-            StatusMessage = $"Cue chờ: {cue.Title} · chưa gán file";
-        else if (cue.IsMediaMissing)
-            StatusMessage = $"Cue chờ: {cue.Title} · ⚠ thiếu file";
-        else
-            StatusMessage = $"Cue chờ: {cue.Title} · nhấn Space để GO";
-        RefreshNowNextBar();
-    }
-
-    partial void OnSelectedCueChanged(CueCardViewModel? oldValue, CueCardViewModel? newValue)
-    {
-        if (oldValue is not null)
-            oldValue.IsSelected = false;
-        if (newValue is not null)
-        {
-            newValue.IsSelected = true;
-            _ = PrepareStandbyCueAsync(newValue);
-        }
-    }
-
-    private async Task PrepareStandbyCueAsync(CueCardViewModel cue)
-    {
-        try
-        {
-            bool ready = await cue.PreparePlaybackAsync();
-            if (!ready && ReferenceEquals(SelectedCue, cue))
-                StatusMessage = $"Cue chờ '{cue.Title}' không load được";
-        }
-        catch
-        {
-            if (ReferenceEquals(SelectedCue, cue))
-                StatusMessage = $"Cue chờ '{cue.Title}' không load được";
-        }
-    }
-
-    /// <summary>Space / GO: phát cue chờ; nếu chưa chọn thì dùng cue hợp lệ đầu tiên.</summary>
-    [RelayCommand]
-    private async Task GoAsync()
-    {
-        if (SelectedPlaylist is null) return;
-
-        if (SelectedPlaylist.IsKaraoke)
-        {
-            if (RejectKaraokeSourceChangeWhileFrozen()) return;
-
-            ApplyKaraokeSession();
-            KaraokeToggleOutputRequested?.Invoke(this, EventArgs.Empty);
-            StatusMessage = "GO · Karaoke output";
-            return;
-        }
-
-        var current = SelectedPlaylist.Cues.FirstOrDefault(c => c.IsPlaying || c.IsPaused);
-        var target = ResolveStandbyCue(SelectedPlaylist, current);
-
-        if (current is not null && ReferenceEquals(target, current))
-        {
-            if (current.IsPaused)
-            {
-                await current.PlayCommand.ExecuteAsync(null);
-                if (!current.IsPlaying)
-                {
-                    StatusMessage = $"Không thể GO · '{current.Title}' không tiếp tục được";
-                    return;
-                }
-                ClearTestPatternAfterLiveStart();
-                StatusMessage = $"GO · tiếp tục: {current.Title}";
-                return;
-            }
-
-            target = FindNextPlayableInPlaylist(SelectedPlaylist, current);
-        }
-
-        if (target is null)
-        {
-            StatusMessage = current is null
-                ? "GO · tab chưa có media"
-                : "GO · đã hết playlist";
-            return;
-        }
-        if (target.IsMediaMissing)
-        {
-            StatusMessage = $"Không thể GO · cue '{target.Title}' đang thiếu file";
-            return;
-        }
-
-        await TransitionToCueAsync(current, target, "GO");
-    }
-
-    [RelayCommand]
-    private async Task GoNextAsync()
-    {
-        if (SelectedPlaylist is null || SelectedPlaylist.IsKaraoke)
-        {
-            StatusMessage = "NEXT · chọn tab audio/video";
-            return;
-        }
-
-        var current = SelectedPlaylist.Cues.FirstOrDefault(c => c.IsPlaying || c.IsPaused);
-        CueCardViewModel? next;
-        if (current is not null)
-            next = FindNextPlayableInPlaylist(SelectedPlaylist, current);
-        else
-            next = ResolveStandbyCue(SelectedPlaylist, null);
-
-        if (next is null)
-        {
-            StatusMessage = "NEXT · hết playlist";
-            return;
-        }
-
-        await TransitionToCueAsync(current, next, "NEXT");
-    }
-
-    [RelayCommand]
-    private async Task GoPreviousAsync()
-    {
-        if (SelectedPlaylist is null || SelectedPlaylist.IsKaraoke)
-        {
-            StatusMessage = "PREV · chọn tab audio/video";
-            return;
-        }
-
-        var current = SelectedPlaylist.Cues.FirstOrDefault(c => c.IsPlaying || c.IsPaused);
-        if (current is null)
-        {
-            CueCardViewModel? target = null;
-            if (SelectedCue is not null && SelectedPlaylist.Cues.Contains(SelectedCue))
-                target = FindPreviousPlayableInPlaylist(SelectedPlaylist, SelectedCue);
-            if (target is null
-                && _lastPlayedCue is not null
-                && SelectedPlaylist.Cues.Contains(_lastPlayedCue))
-            {
-                target = _lastPlayedCue;
-            }
-
-            if (target is null)
-            {
-                StatusMessage = "PREV · chưa có cue trước đó";
-                return;
-            }
-
-            await TransitionToCueAsync(null, target, "PREV");
-            return;
-        }
-
-        var prev = FindPreviousPlayableInPlaylist(SelectedPlaylist, current);
-        if (prev is null)
-        {
-            StatusMessage = "PREV · đang ở đầu playlist";
-            return;
-        }
-        await TransitionToCueAsync(current, prev, "PREV");
-    }
-
-    /// <summary>Play cue theo số thứ tự 1–9 trong tab hiện tại.</summary>
-    [RelayCommand]
-    private async Task PlayCueByNumberAsync(int number)
-    {
-        if (SelectedPlaylist is null || SelectedPlaylist.IsKaraoke) return;
-        if (number < 1) return;
-
-        var playable = SelectedPlaylist.Cues
-            .Where(IsCuePlayable)
-            .ToList();
-        if (number > playable.Count)
-        {
-            StatusMessage = $"Không có cue #{number}";
-            return;
-        }
-
-        var target = playable[number - 1];
-        SelectedCue = target;
-        var current = SelectedPlaylist.Cues.FirstOrDefault(c => c.IsPlaying || c.IsPaused);
-        await TransitionToCueAsync(current, target, $"Cue #{number}");
-    }
-
-    private CueCardViewModel? ResolveStandbyCue(PlaylistViewModel playlist, CueCardViewModel? current)
-    {
-        if (SelectedCue is not null
-            && playlist.Cues.Contains(SelectedCue)
-            && !string.IsNullOrWhiteSpace(SelectedCue.Model.FilePath))
-            return SelectedCue;
-
-        var candidate = current is null
-            ? playlist.Cues.FirstOrDefault(IsCuePlayable)
-            : FindNextPlayableInPlaylist(playlist, current);
-        SelectedCue = candidate;
-        return candidate;
-    }
-
-    private static CueCardViewModel? FindNextPlayableInPlaylist(PlaylistViewModel playlist, CueCardViewModel current)
-    {
-        var idx = playlist.Cues.IndexOf(current);
-        if (idx < 0) return null;
-        for (int i = idx + 1; i < playlist.Cues.Count; i++)
-        {
-            if (IsCuePlayable(playlist.Cues[i]))
-                return playlist.Cues[i];
-        }
-        return null;
-    }
-
-    private static CueCardViewModel? FindPreviousPlayableInPlaylist(PlaylistViewModel playlist, CueCardViewModel current)
-    {
-        var idx = playlist.Cues.IndexOf(current);
-        if (idx < 0) return null;
-        for (int i = idx - 1; i >= 0; i--)
-        {
-            if (IsCuePlayable(playlist.Cues[i]))
-                return playlist.Cues[i];
-        }
-        return null;
-    }
-
-    private static bool IsCuePlayable(CueCardViewModel cue)
-        => !string.IsNullOrWhiteSpace(cue.Model.FilePath) && !cue.IsMediaMissing;
-
-    [RelayCommand]
-    private void StopAll()
-    {
-        InvalidateMixerTake();
-        _audio.StopAll();
-        foreach (var p in Playlists)
-            foreach (var cue in p.Cues)
-                if (cue.IsPlaying || cue.IsPaused)
-                    _ = cue.StopCommand.ExecuteAsync(null);
-
-        // Keep projector black — never flash Windows desktop mid-show
-        _videoPlayer.Stop();
-
-        StatusMessage = "All stopped · giữ hình Program cuối";
-        RefreshOutputStatus();
-    }
-
-    /// <summary>
-    /// Esc: stop only the active playlist tab + tắt hẳn STAND BY / output nếu đang bật.
-    /// Karaoke tab → close secondary screen.
-    /// Dùng phím B nếu chỉ muốn blackout giữ logo (không tắt output).
-    /// </summary>
-    [RelayCommand]
-    private void StopSelectedTab()
-    {
-        InvalidateMixerTake();
-        if (SelectedPlaylist is null)
-        {
-            StatusMessage = "No playlist selected";
-            return;
-        }
-
-        int stopped = 0;
-        bool hadVideo = false;
-        // STAND BY = output armed, logo hiện, không còn media
-        bool wasStandBy = _videoPlayer.IsOutputArmed && !_videoPlayer.IsPlaying;
-
-        foreach (var cue in SelectedPlaylist.Cues)
-        {
-            if (!cue.IsPlaying && !cue.IsPaused) continue;
-            if (cue.IsVideo) hadVideo = true;
-            _ = cue.StopCommand.ExecuteAsync(null);
-            stopped++;
-        }
-
-        if (SelectedPlaylist.IsKaraoke)
-        {
-            // MainWindow closes karaoke secondary output on this event
-            KaraokeOutputStopRequested?.Invoke(this, EventArgs.Empty);
-            StatusMessage = "Đã dừng bài Karaoke hiện tại · phiên vẫn luôn mở";
-            RefreshOutputStatus();
-            return;
-        }
-
-        // Esc = TẮT hẳn màn video output (không để kẹt STAND BY / logo)
-        // Phím B vẫn blackout giữ logo giữa các bài.
-        bool shouldCloseOutput =
-            wasStandBy
-            || hadVideo
-            || SelectedPlaylist.IsVideo
-            || (_videoPlayer.IsOutputArmed && !_videoPlayer.IsPlaying);
-
-        if (shouldCloseOutput && _videoPlayer.IsOutputArmed)
-        {
-            IsVideoOutputEnabled = false; // Disarm → đóng cửa sổ, hết STAND BY
-            StatusMessage = stopped > 0
-                ? $"Tab off: {SelectedPlaylist.Name} ({stopped} cue) · Output OFF"
-                : $"Output OFF · STAND BY cleared ({SelectedPlaylist.Name})";
-        }
-        else
-        {
-            StatusMessage = stopped > 0
-                ? $"Tab off: {SelectedPlaylist.Name} ({stopped} cue)"
-                : $"Tab off: {SelectedPlaylist.Name} (nothing playing)";
-        }
-
-        RefreshOutputStatus();
-    }
-
-    /// <summary>Raised when Esc is used on Karaoke tab — MainWindow closes secondary WebView.</summary>
-    public event EventHandler? KaraokeOutputStopRequested;
-
-    /// <summary>Arm / disarm fullscreen output on the secondary monitor.</summary>
-    [RelayCommand]
-    private void ToggleVideoOutput()
-    {
-        if (GuardIfLocked("change output configuration")) return;
-        IsVideoOutputEnabled = !IsVideoOutputEnabled;
-    }
-
-    /// <summary>
-    /// OBS-style: chon man hinh va bat Output trong mot thao tac (chuot phai -> chon man).
-    /// Neu dang phat tren man khac, chuyen ngay sang man moi.
-    /// </summary>
-    [RelayCommand]
-    private void SelectScreenAndStartOutput(VideoScreenInfo? screen)
-    {
-        if (GuardIfLocked("chon man hinh output")) return;
-        if (screen is null) return;
-
-        bool wasArmed = _videoPlayer.IsOutputArmed;
-        SelectedVideoScreen = screen;
-
-        if (!wasArmed)
-        {
-            IsVideoOutputEnabled = true;
-            StatusMessage = $"Output ON -> {screen.DisplayName}";
-        }
-        else
-        {
-            StatusMessage = $"Program chuyen sang {screen.DisplayName}";
-        }
-    }
-
-    /// <summary>Tat output (dung tu menu chuot phai).</summary>
-    [RelayCommand]
-    private void DisableOutput()
-    {
-        if (GuardIfLocked("tat output")) return;
-        if (!_videoPlayer.IsOutputArmed) return;
-        IsVideoOutputEnabled = false;
-        StatusMessage = "Output OFF";
-    }
-
-    /// <summary>OBS-style: Mo khung chieu chuong trinh dang cua so.</summary>
-    [RelayCommand]
-    private void StartWindowedOutput()
-    {
-        if (GuardIfLocked("mo cua so moi")) return;
-        var primary = VideoScreens.FirstOrDefault(screen => screen.IsPrimary)
-            ?? VideoScreens.FirstOrDefault();
-        _videoPlayer.SetWindowedOutput(true, primary?.Screen);
-        if (primary is not null)
-            SelectedVideoScreen = primary;
-        if (!_videoPlayer.IsOutputArmed)
-        {
-            IsVideoOutputEnabled = true;
-            StatusMessage = "Mo khung chieu chuong trinh -> Cua so moi";
-        }
-        else
-        {
-            StatusMessage = "Chuyen chuong trinh sang Cua so moi";
-        }
-    }
-
-    /// <summary>OBS-style: Chup anh man hinh chuong trinh.</summary>
-    [RelayCommand]
-    private void CaptureOutputScreenshot()
-    {
-        _videoPlayer.CaptureOutputScreenshot();
-    }
-
-
     [RelayCommand]
     private void DeleteEmpty()
     {
         if (GuardIfLocked("xóa cue trống")) return;
         if (SelectedPlaylist is null) return;
         var empty = SelectedPlaylist.Cues.Where(c => string.IsNullOrEmpty(c.Model.FilePath)).ToList();
-        foreach (var c in empty) { c.Dispose(); SelectedPlaylist.Cues.Remove(c); }
+        foreach (var c in empty) { DetachAndDisposeCue(c); SelectedPlaylist.Cues.Remove(c); }
         if (SelectedCue is not null && empty.Contains(SelectedCue))
             SelectedCue = null;
         RefreshFilter();
@@ -2869,7 +721,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (result != MessageBoxResult.Yes) return;
         ProtectProgramBeforeRemoving(SelectedPlaylist.Cues);
-        foreach (var c in SelectedPlaylist.Cues) c.Dispose();
+        foreach (var c in SelectedPlaylist.Cues) DetachAndDisposeCue(c);
         SelectedPlaylist.Cues.Clear();
         SelectedCue = null;
         FilteredCues.Clear();
@@ -2928,12 +780,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var result = MessageBox.Show($"Are you sure you want to delete the playlist '{pvm.Name}' and all its cues? This action cannot be undone.", "Confirm Delete", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (result == MessageBoxResult.Yes)
         {
-            // Xóa tab Karaoke → tắt OUTPUT (tránh UI kẹt ON)
             if (pvm.IsKaraoke)
                 KaraokeOutputStopRequested?.Invoke(this, EventArgs.Empty);
 
             ProtectProgramBeforeRemoving(pvm.Cues);
-            foreach (var c in pvm.Cues) c.Dispose();
+            foreach (var c in pvm.Cues) DetachAndDisposeCue(c);
             Playlists.Remove(pvm);
             if (SelectedPlaylist == pvm)
                 SelectedPlaylist = Playlists.FirstOrDefault();
@@ -2946,7 +797,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (GuardIfLocked("đổi tên playlist")) return;
         if (pvm is null) return;
-        var dlg = new ShowCuePlayer.Controls.Dialogs.InputDialog("Rename Playlist", "Enter new name:", pvm.Name)
+        var dlg = new Controls.Dialogs.InputDialog("Rename Playlist", "Enter new name:", pvm.Name)
         {
             Owner = Application.Current?.MainWindow
         };
@@ -2976,7 +827,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ─── Public helpers called from code-behind ───────────────────
+    // ─── Public Helpers ───────────────────────────────────────────
 
     public void RemoveCue(CueCardViewModel vm)
     {
@@ -2987,11 +838,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         bool wasSelected = ReferenceEquals(SelectedCue, vm);
         if (ReferenceEquals(_lastPlayedCue, vm))
             _lastPlayedCue = null;
-        vm.PlaybackStarted -= OnCuePlaybackStarted;
-        vm.VisualProgramChangeRequested -= OnVisualProgramChangeRequested;
-        vm.NaturalEndReached -= OnCueNaturalEndReached;
-        vm.CrossfadeWindowReached -= OnCrossfadeWindowReached;
-        vm.Dispose();
+        DetachAndDisposeCue(vm);
         SelectedPlaylist.Cues.Remove(vm);
         if (wasSelected)
         {
@@ -3098,7 +945,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         ShowSearchSuggestions = SearchSuggestions.Count > 0;
     }
-    
+
     partial void OnSelectedPlaylistChanged(PlaylistViewModel? value)
     {
         if (value is not null)
@@ -3118,7 +965,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshMixerInputs();
         FilteredCues.Clear();
         if (SelectedPlaylist is null) return;
-        
+
         var models = SelectedPlaylist.Cues.Select(c => c.Model).ToList();
         var results = _search.Search(models, SearchText);
         var resultIds = results.Select(m => m.Id).ToHashSet();
@@ -3127,33 +974,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 FilteredCues.Add(cue);
     }
 
-    private void RefreshMixerInputs()
-    {
-        var inputs = (SelectedPlaylist?.Cues ?? Enumerable.Empty<CueCardViewModel>())
-            .Where(cue => !string.IsNullOrWhiteSpace(cue.Model.FilePath)
-                && File.Exists(cue.Model.FilePath))
-            .ToList();
-        if (MixerInputs.SequenceEqual(inputs))
-        {
-            if (IsMixerWorkspace) EnsureMixerInputThumbnails();
-            return;
-        }
-
-        MixerInputs.Clear();
-        foreach (var input in inputs)
-            MixerInputs.Add(input);
-            
-        MixerPreviewInput ??= MixerInputs.FirstOrDefault();
-        if (IsMixerWorkspace) EnsureMixerInputThumbnails();
-    }
-
-    private void EnsureMixerInputThumbnails()
-    {
-        foreach (var input in MixerInputs)
-            input.EnsureMixerThumbnailLoaded();
-    }
-
-    // ─── Volume ───────────────────────────────────────────────────
+    // ─── Volume & Audio Devices ───────────────────────────────────
 
     partial void OnMasterVolumeChanged(double value)
     {
@@ -3185,17 +1006,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _videoPlayer.SetMasterVolume(Math.Clamp(VideoBusVolume, 0, 1));
     }
 
-    // ─── Device ───────────────────────────────────────────────────
-
-    private void LoadOutputDevices()
-    {
-        OutputDevices.Clear();
-        foreach (var d in _audio.GetOutputDevices())
-            OutputDevices.Add(d);
-        SelectedDevice = OutputDevices.FirstOrDefault(d => d.Index == _audio.CurrentDeviceIndex)
-                         ?? OutputDevices.FirstOrDefault(d => d.IsDefault);
-    }
-
     partial void OnSelectedDeviceChanged(AudioDeviceInfo? value)
     {
         if (value is null) return;
@@ -3211,7 +1021,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _audio.SwitchDevice(value.Index);
     }
 
-    // ─── Drag & Drop ─────────────────────────────────────────────
+    // ─── Drag & Drop / Import ─────────────────────────────────────
 
     public async Task HandleDropAsync(string[] paths)
     {
@@ -3297,7 +1107,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 destination = audioTarget ?? videoTarget;
             }
 
-            // Chỉ tự mở tab đích nếu người dùng không chuyển sang tab khác trong lúc chờ.
             if (destination is not null && ReferenceEquals(SelectedPlaylist, originalPlaylist))
                 SelectedPlaylist = destination;
 
@@ -3367,7 +1176,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (ct.IsCancellationRequested) return;
             ImportProgress = p.Total > 0 ? (int)(p.Processed * 100.0 / p.Total) : 0;
             ImportTotal = p.Total;
-            ImportCurrentFile = System.IO.Path.GetFileName(p.CurrentFile);
+            ImportCurrentFile = Path.GetFileName(p.CurrentFile);
             StatusMessage = p.IsComplete
                 ? $"Đã đọc {p.Processed} file"
                 : $"Đang thêm {p.Processed}/{p.Total}: {ImportCurrentFile}";
@@ -3408,7 +1217,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return imported;
     }
 
-    // ─── Hotkeys ─────────────────────────────────────────────────
+    // ─── Hotkeys ──────────────────────────────────────────────────
 
     private void OnHotkeyPressed(object? sender, Guid cueId)
     {
@@ -3443,22 +1252,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _lastPlayedCue = null;
         foreach (var p in Playlists)
             foreach (var c in p.Cues)
-            {
-                c.PlaybackStarted -= OnCuePlaybackStarted;
-                c.VisualProgramChangeRequested -= OnVisualProgramChangeRequested;
-                c.NaturalEndReached -= OnCueNaturalEndReached;
-                c.CrossfadeWindowReached -= OnCrossfadeWindowReached;
-                c.Dispose();
-            }
-        
+                DetachAndDisposeCue(c);
+
         Playlists.Clear();
         FilteredCues.Clear();
         _preload.Clear();
 
         if (proj.Playlists.Count == 0)
-        {
             proj.Playlists.Add(new PlaylistModel { Name = "Main Music" });
-        }
 
         bool isFirstPlaylist = true;
         foreach (var pModel in proj.Playlists)
@@ -3473,17 +1274,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             foreach (var cue in cuesForPlaylist)
             {
-                cue.PlaylistId = pModel.Id.ToString(); // Upgrade old projects
+                cue.PlaylistId = pModel.Id.ToString();
                 pvm.Cues.Add(CreateCueVm(cue));
             }
             Playlists.Add(pvm);
         }
 
-        SelectedPlaylist = Playlists.FirstOrDefault(p => p.Model.Id.ToString() == proj.ActivePlaylistId) 
+        SelectedPlaylist = Playlists.FirstOrDefault(p => p.Model.Id.ToString() == proj.ActivePlaylistId)
                            ?? Playlists.FirstOrDefault();
 
-        // Project cũ không có trường này (null) thì giữ Soundboard hiện tại.
-        // Project mới có danh sách, kể cả rỗng, thì khôi phục đúng trạng thái đã lưu.
         if (proj.KaraokeSoundEffects is not null)
         {
             Settings.Current.KaraokeSoundEffects = CloneKaraokeSoundEffects(proj.KaraokeSoundEffects);
@@ -3491,269 +1290,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static List<KaraokeSoundEffect> CloneKaraokeSoundEffects(
-        IEnumerable<KaraokeSoundEffect> effects)
-        => effects.Select(effect => new KaraokeSoundEffect
-        {
-            Id = effect.Id,
-            Name = effect.Name,
-            FilePath = effect.FilePath,
-            Loop = effect.Loop,
-            Volume = effect.Volume,
-            HotkeyText = effect.HotkeyText
-        }).ToList();
-
     private async Task AutoSaveAsync()
     {
         if (string.IsNullOrEmpty(_project.CurrentFilePath)) return;
         SyncProjectModel();
         await _project.SaveAsync();
-    }
-
-    // ─── Cue factory + AutoFollow / AutoContinue ──────────────────
-
-    private CueCardViewModel CreateCueVm(CueModel model)
-    {
-        var vm = new CueCardViewModel(
-            model, _audio, _videoPlayer,
-            _services.GetRequiredService<IFadeEngine>(), _hotkeys,
-            _services.GetRequiredService<IMetadataService>(),
-            _preload,
-            Settings);
-        vm.PlaybackStarted += OnCuePlaybackStarted;
-        vm.VisualProgramChangeRequested += OnVisualProgramChangeRequested;
-        vm.NaturalEndReached += OnCueNaturalEndReached;
-        vm.CrossfadeWindowReached += OnCrossfadeWindowReached;
-        return vm;
-    }
-
-    private void OnVisualProgramChangeRequested(object? sender, EventArgs e)
-    {
-        if (sender is CueCardViewModel { IsVideo: true })
-            InvalidateMixerTake();
-    }
-
-    private void OnCuePlaybackStarted(object? sender, EventArgs e)
-    {
-        if (sender is not CueCardViewModel cue) return;
-        _lastPlayedCue = cue;
-        if (cue.IsVideo)
-            MixerProgramInput = cue;
-
-        var owner = Playlists.FirstOrDefault(p => p.Cues.Contains(cue));
-        if (owner is not null && ReferenceEquals(owner, SelectedPlaylist))
-            SelectedCue = FindNextPlayableInPlaylist(owner, cue);
-
-        // Only real videos are exclusive with other videos. Audio and images stay independent.
-        if (cue.IsVideo && !MetadataService.IsImageFormat(cue.Model.FilePath))
-        {
-            foreach (var other in Playlists.SelectMany(p => p.Cues))
-            {
-                if (ReferenceEquals(other, cue)
-                    || !other.IsVideo
-                    || MetadataService.IsImageFormat(other.Model.FilePath)) continue;
-                if (other.IsPlaying || other.IsPaused)
-                    _ = other.StopCommand.ExecuteAsync(null);
-            }
-        }
-
-        // Preload next for instant GO/NEXT / AutoFollow
-        if (Settings.Current.PreloadNextCue && !cue.IsVideo)
-        {
-            var next = FindNextPlayableCue(cue);
-            if (next is not null && !next.IsVideo)
-                _ = _preload.PreloadAsync(next.Model.FilePath);
-        }
-
-        if (cue.PlaybackMode != PlaybackMode.AutoContinue) return;
-
-        var follow = FindNextPlayableCue(cue);
-        if (follow is null) return;
-        StatusMessage = $"AutoContinue → {follow.Title}";
-        _ = follow.PlayCommand.ExecuteAsync(null);
-        if (Settings.Current.PreloadNextCue)
-        {
-            var n2 = FindNextPlayableCue(follow);
-            if (n2 is not null && !n2.IsVideo)
-                _ = _preload.PreloadAsync(n2.Model.FilePath);
-        }
-    }
-
-    public void StopLocalVideosForKaraoke()
-    {
-        foreach (var cue in Playlists.SelectMany(p => p.Cues))
-        {
-            if (!cue.IsVideo || MetadataService.IsImageFormat(cue.Model.FilePath)) continue;
-            if (cue.IsPlaying || cue.IsPaused)
-                _ = cue.StopCommand.ExecuteAsync(null);
-        }
-    }
-
-    private void OnCrossfadeWindowReached(object? sender, EventArgs e)
-    {
-        if (sender is not CueCardViewModel cue) return;
-        if (cue.PlaybackMode != PlaybackMode.AutoFollow) return;
-        var next = FindNextPlayableCue(cue);
-        if (next is null) return;
-        _ = TransitionToCueAsync(cue, next, "AutoFollow×fade");
-    }
-
-    private void OnCueNaturalEndReached(object? sender, EventArgs e)
-    {
-        if (sender is not CueCardViewModel cue) return;
-
-        if (cue.PlaybackMode == PlaybackMode.AutoFollow)
-        {
-            // Crossfade path already started next; only hard-cut if still needed
-            var next = FindNextPlayableCue(cue);
-            if (next is not null && !next.IsPlaying && !next.IsPaused)
-            {
-                StatusMessage = $"AutoFollow → {next.Title}";
-                _ = TransitionToCueAsync(null, next, "AutoFollow");
-                return;
-            }
-            if (next is null)
-                StatusMessage = "AutoFollow: end of playlist";
-        }
-
-        RefreshOutputStatus();
-    }
-
-    private async Task TransitionToCueAsync(CueCardViewModel? from, CueCardViewModel to, string label)
-    {
-        if (to.IsVideo && _videoPlayer.IsFrozen)
-        {
-            StatusMessage = $"Không thể {label} · OUTPUT FROZEN · hãy UNFREEZE trước";
-            return;
-        }
-        if (_transitionBusy)
-        {
-            StatusMessage = "Đang chuyển cue…";
-            return;
-        }
-        if (to.IsPlaying) return;
-
-        bool programGateEntered = false;
-        if (to.IsVideo)
-        {
-            if (!await _mixerTakeGate.WaitAsync(0))
-            {
-                StatusMessage = "Program transition already in progress";
-                return;
-            }
-            programGateEntered = true;
-            Interlocked.Increment(ref _mixerTakeVersion);
-        }
-
-        _transitionBusy = true;
-        int detachedOutHandle = 0;
-        bool rollbackIncomingCue = false;
-        try
-        {
-            if (!await to.PreparePlaybackAsync())
-            {
-                StatusMessage = $"Không thể {label} · '{to.Title}' không load được";
-                return;
-            }
-
-            double xf = 0;
-            if (from is not null && !from.IsVideo && !to.IsVideo)
-            {
-                xf = to.ResolveCrossfadeSeconds();
-                if (xf <= 0) xf = from.ResolveCrossfadeSeconds();
-            }
-
-            // Crossfade path (audio only)
-            if (from is not null && xf > 0 && from.IsPlaying && from.AudioHandle != 0
-                && !to.IsVideo && !to.IsPaused)
-            {
-                double outVol = from.Volume;
-                rollbackIncomingCue = true;
-                await to.StartCrossfadeInAsync();
-                int inHandle = to.AudioHandle;
-                if (inHandle != 0 && inHandle != -1)
-                {
-                    ClearTestPatternAfterLiveStart();
-                    detachedOutHandle = from.DetachHandleKeepPlaying();
-                    await _crossfade.CrossfadeAsync(detachedOutHandle, inHandle, xf, outVol, to.Model.Volume);
-                    from.CompleteDetachedStop();
-                    detachedOutHandle = 0;
-                    to.MarkPlayingAfterCrossfade();
-                    rollbackIncomingCue = false;
-                    StatusMessage = $"{label} · crossfade {xf:0.#}s → {to.Title}";
-                }
-                else
-                {
-                    to.RollbackFailedTransition();
-                    rollbackIncomingCue = false;
-                    StatusMessage = $"Không thể {label} · '{to.Title}' không khởi động được";
-                    return;
-                }
-            }
-            else
-            {
-                if (from is not null && (from.IsPlaying || from.IsPaused))
-                    await from.StopCommand.ExecuteAsync(null);
-                await to.PlayCommand.ExecuteAsync(null);
-                if (!to.IsPlaying)
-                {
-                    StatusMessage = $"Không thể {label} · '{to.Title}' không khởi động được";
-                    return;
-                }
-                ClearTestPatternAfterLiveStart();
-                StatusMessage = $"{label} → {to.Title}";
-            }
-
-            if (Settings.Current.PreloadNextCue && !to.IsVideo)
-            {
-                var n2 = FindNextPlayableCue(to);
-                if (n2 is not null && !n2.IsVideo)
-                    _ = _preload.PreloadAsync(n2.Model.FilePath);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (detachedOutHandle != 0 && detachedOutHandle != -1)
-            {
-                try { _audio.Stop(detachedOutHandle); } catch { /* best-effort cleanup */ }
-                try { from?.CompleteDetachedStop(); } catch { /* state cleanup must continue */ }
-            }
-            if (rollbackIncomingCue)
-            {
-                try { to.RollbackFailedTransition(); } catch { /* preserve original transition error */ }
-            }
-            StatusMessage = $"Transition error: {ex.Message}";
-        }
-        finally
-        {
-            _transitionBusy = false;
-            if (programGateEntered)
-                _mixerTakeGate.Release();
-            RefreshOutputStatus();
-        }
-    }
-
-    private void ClearTestPatternAfterLiveStart()
-    {
-        if (!_videoPlayer.IsFrozen && _videoPlayer.ActiveTestPattern is not null)
-            _videoPlayer.ClearTestPattern();
-    }
-
-    private CueCardViewModel? FindNextPlayableCue(CueCardViewModel current)
-    {
-        foreach (var p in Playlists)
-        {
-            var idx = p.Cues.IndexOf(current);
-            if (idx < 0) continue;
-            for (int i = idx + 1; i < p.Cues.Count; i++)
-            {
-                var c = p.Cues[i];
-                if (IsCuePlayable(c))
-                    return c;
-            }
-            return null;
-        }
-        return null;
     }
 
     private void ApplyKeepAwakeSetting(bool enabled)
@@ -3770,11 +1311,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    // ─── Dispose ─────────────────────────────────────────────────
+    // ─── Dispose ──────────────────────────────────────────────────
 
     public void Dispose()
     {
         Interlocked.Exchange(ref _importCts, null)?.Cancel();
+        Interlocked.Exchange(ref _soundboardDurationCts, null)?.Cancel();
         _autoSaveTimer.Stop();
         _nowNextTimer.Stop();
         ApplyKeepAwakeSetting(false);
@@ -3788,13 +1330,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         foreach (var p in Playlists)
             foreach (var c in p.Cues)
-            {
-                c.PlaybackStarted -= OnCuePlaybackStarted;
-                c.VisualProgramChangeRequested -= OnVisualProgramChangeRequested;
-                c.NaturalEndReached -= OnCueNaturalEndReached;
-                c.CrossfadeWindowReached -= OnCrossfadeWindowReached;
-                c.Dispose();
-            }
+                DetachAndDisposeCue(c);
         _preload.Clear();
         _importGate.Dispose();
         _mixerTakeGate.Dispose();

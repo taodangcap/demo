@@ -76,6 +76,12 @@ public class AppSettings
     public bool AutoOpenSecondaryOnPlay { get; set; } = true;
     /// <summary>Kiểu phát YouTube trên PROGRAM: luôn dùng Embed (1920x1080 Full HD, điều khiển tua/play/pause đầy đủ).</summary>
     public string YouTubePlaybackMode { get; set; } = "Embed";
+    /// <summary>Dùng PrintWindow chụp trực tiếp Preview PROGRAM (Bgr32, sửa preview mờ/xám trên một số GPU/DWM).</summary>
+    public bool UseCapturePreviewFallback { get; set; } = false;
+    /// <summary>Chế độ sắp xếp hàng chờ Karaoke: fifo (mặc định) | round_robin (xoay vòng công bằng theo ca sĩ/bàn).</summary>
+    public string QueueMode { get; set; } = "fifo";
+    /// <summary>Hiện mã QR kết nối trên màn hình chờ TV khi chưa có bài hát.</summary>
+    public bool ShowStandbyQr { get; set; } = true;
     /// <summary>Hiện thanh "Bài tiếp theo" + Tên ca sĩ / Số bàn trên màn hình TV.</summary>
     public bool ShowUpNextBannerOnTv { get; set; } = true;
     /// <summary>Chế độ Khách an toàn: điện thoại LAN chỉ được chọn bài vào hàng chờ, chặn Phát đè / Next / Dừng / Xóa bài người khác.</summary>
@@ -153,6 +159,10 @@ public class AppSettings
         TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
         TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
         YouTubePlaybackMode = "Embed";
+        QueueMode = string.Equals(QueueMode?.Trim(), "round_robin", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(QueueMode?.Trim(), "round-robin", StringComparison.OrdinalIgnoreCase)
+            ? "round_robin"
+            : "fifo";
         GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
         EventBackdropStretchMode = string.Equals(EventBackdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
             ? "UniformToFill"

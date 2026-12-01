@@ -15,7 +15,10 @@ public partial class SettingsView : Window
         Loaded += async (_, _) =>
         {
             if (Vm is not null)
+            {
+                Vm.RefreshHealthCheck();
                 await Vm.RefreshExtensionsCommand.ExecuteAsync(null);
+            }
         };
     }
 
@@ -26,12 +29,6 @@ public partial class SettingsView : Window
 
     private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
     private void BtnCancel_Click(object sender, RoutedEventArgs e) => Close();
-
-    private void BtnYouTubeLogin_Click(object sender, RoutedEventArgs e)
-    {
-        var loginWin = new YouTubeLoginWindow { Owner = this };
-        loginWin.ShowDialog();
-    }
 
     private async void BtnSave_Click(object sender, RoutedEventArgs e)
     {

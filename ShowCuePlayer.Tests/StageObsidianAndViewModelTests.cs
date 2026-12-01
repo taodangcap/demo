@@ -1,0 +1,385 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ShowCuePlayer.AudioEngine;
+using ShowCuePlayer.Database;
+using ShowCuePlayer.Database.Repositories;
+using ShowCuePlayer.Models;
+using ShowCuePlayer.Services;
+using ShowCuePlayer.ViewModels;
+using ShowCuePlayer.Views;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Packaging;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Forms;
+using System.Windows.Media;
+
+namespace ShowCuePlayer.Tests;
+
+[TestClass]
+public sealed class StageObsidianAndViewModelTests
+{
+    private sealed class FakeVideoPlayerService : IVideoPlayerService
+    {
+        public bool IsOutputArmed { get; set; }
+        public bool IsPlaying { get; set; }
+        public Guid? ActiveOwnerId { get; set; }
+        public LedOutputProfile ActiveLedProfile { get; private set; } = LedOutputProfile.CreatePresets()[0].Clone();
+        public LedTestPattern? ActiveTestPattern { get; private set; }
+        public long TestPatternVersion { get; private set; }
+        public long SafeSceneVersion { get; private set; }
+        public bool IsBlackout { get; private set; }
+        public bool IsMuted { get; private set; }
+        public bool IsStandby { get; private set; }
+        public bool IsFrozen { get; private set; }
+        public bool IsSafeScene { get; private set; }
+        public bool IsEventBackdropActive { get; private set; }
+        public bool IsCountdownActive { get; private set; }
+        public bool IsMarqueeActive => !string.IsNullOrWhiteSpace(ActiveMarqueeText);
+        public string ActiveMarqueeText { get; private set; } = string.Empty;
+        public bool ActiveMarqueeAtTop { get; private set; }
+        public Screen? TargetScreen { get; private set; }
+        public bool IsWindowedOutput { get; private set; }
+        public bool IsPreviewOnlyOutput { get; private set; }
+        public VideoWindow? OutputWindow => null;
+
+        public event EventHandler<Guid>? MediaEnded { add { } remove { } }
+        public event EventHandler? WindowCreated { add { } remove { } }
+        public event EventHandler? OutputStateChanged;
+
+        public Task<bool> PrepareAsync(string filePath) => Task.FromResult(true);
+        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false) => Task.FromResult(true);
+        public void Pause() => IsPlaying = false;
+        public void Resume() => IsPlaying = true;
+        public bool Restart(Guid ownerId) => true;
+        public void Stop(Guid ownerId) => IsPlaying = false;
+        public double GetPosition() => 0;
+        public double GetDuration() => 0;
+        public void Seek(double positionSeconds) { }
+        public void Stop() => IsPlaying = false;
+        public void SetVolume(double volume) { }
+        public void SetMasterVolume(double masterVolume) { }
+        public void SetMuted(bool enabled) => IsMuted = enabled;
+        public void SetLoop(bool enabled) { }
+        public List<Screen> GetAvailableScreens() => new(Screen.AllScreens);
+        public void ApplyLedProfile(LedOutputProfile profile) => ActiveLedProfile = profile;
+        public void ShowTestPattern(LedTestPattern pattern) { ActiveTestPattern = pattern; TestPatternVersion++; }
+        public void ClearTestPattern() { ActiveTestPattern = null; TestPatternVersion++; }
+        public void SetBlackout(bool enabled) { IsBlackout = enabled; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void ShowStandby() { IsStandby = true; IsPlaying = false; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void SetFreeze(bool enabled) { IsFrozen = enabled; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public bool ShowSafeScene(string? imagePath) { IsSafeScene = true; SafeSceneVersion++; return true; }
+        public void ClearSafeScene() { IsSafeScene = false; SafeSceneVersion++; }
+        public bool SetEventBackdrop(bool enabled, string? imagePath = null) { IsEventBackdropActive = enabled; OutputStateChanged?.Invoke(this, EventArgs.Empty); return true; }
+        public void StartCountdown(int totalSeconds, string? title = null) { IsCountdownActive = true; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void StopCountdown() { IsCountdownActive = false; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void SetMarquee(string? text, bool atTop = false)
+        {
+            ActiveMarqueeText = text?.Trim() ?? string.Empty;
+            ActiveMarqueeAtTop = atTop;
+            if (!string.IsNullOrWhiteSpace(ActiveMarqueeText)) IsOutputArmed = true;
+            OutputStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        public void ApplyStagePreferences(string? backdropStretchMode, string? marqueeSpeed, string? marqueeSize) { }
+        public Task<bool> FadeProgramMaskAsync(bool toBlack, double durationSeconds) => Task.FromResult(true);
+        public void ClearProgramTransitionMask() { }
+        public void CancelPendingProgramStart() { }
+        public void SetOutputEnabled(bool enabled) { IsOutputArmed = enabled; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void EnsureOutputArmed() { IsOutputArmed = true; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
+        public void SetPreviewOnlyOutput()
+        {
+            IsPreviewOnlyOutput = true;
+            IsWindowedOutput = false;
+            OutputStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        public void SetWindowedOutput(bool windowed, Screen? screen = null)
+        {
+            IsWindowedOutput = windowed;
+            IsPreviewOnlyOutput = false;
+            TargetScreen = screen;
+            OutputStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        public void SetTargetScreen(Screen? screen, bool forceFullscreen = false)
+        {
+            TargetScreen = screen;
+            IsPreviewOnlyOutput = false;
+            IsWindowedOutput = false;
+            OutputStateChanged?.Invoke(this, EventArgs.Empty);
+        }
+        public void CaptureOutputScreenshot() { }
+    }
+
+    [TestMethod]
+    public void KaraokeSoundEffect_ComputePlaybackProgress_HandlesBoundariesAndInvalidValues()
+    {
+        Assert.AreEqual(0.0, KaraokeSoundEffect.ComputePlaybackProgress(1.0, 0.0));
+        Assert.AreEqual(0.0, KaraokeSoundEffect.ComputePlaybackProgress(1.0, -5.0));
+        Assert.AreEqual(0.0, KaraokeSoundEffect.ComputePlaybackProgress(-2.0, 10.0));
+        Assert.AreEqual(0.0, KaraokeSoundEffect.ComputePlaybackProgress(double.NaN, 10.0));
+        Assert.AreEqual(0.0, KaraokeSoundEffect.ComputePlaybackProgress(2.0, double.PositiveInfinity));
+        Assert.AreEqual(0.25, KaraokeSoundEffect.ComputePlaybackProgress(1.5, 6.0), 0.0001);
+        Assert.AreEqual(1.0, KaraokeSoundEffect.ComputePlaybackProgress(12.0, 6.0), 0.0001);
+    }
+
+    [TestMethod]
+    public void KaraokeSoundEffect_UpdatePlaybackProgress_UpdatesDisplayAndNotifications()
+    {
+        var effect = new KaraokeSoundEffect { Name = "Trống dồn" };
+        Assert.AreEqual("--:--", effect.DurationDisplay);
+        Assert.AreEqual(string.Empty, effect.HotkeyBadgeText);
+
+        var changed = new List<string>();
+        effect.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is not null)
+                changed.Add(e.PropertyName);
+        };
+
+        effect.HotkeyText = "  Ctrl+1  ";
+        Assert.AreEqual("Ctrl+1", effect.HotkeyBadgeText);
+        CollectionAssert.Contains(changed, nameof(KaraokeSoundEffect.HotkeyBadgeText));
+
+        effect.IsPlaying = true;
+        effect.UpdatePlaybackProgress(3.2, 12.0);
+        Assert.AreEqual(12.0, effect.DurationSeconds, 0.0001);
+        Assert.AreEqual(3.2, effect.PositionSeconds, 0.0001);
+        Assert.AreEqual(3.2 / 12.0, effect.PlaybackProgress, 0.0001);
+        Assert.AreEqual("0:03 / 0:12", effect.DurationDisplay);
+        CollectionAssert.Contains(changed, nameof(KaraokeSoundEffect.PlaybackProgress));
+        CollectionAssert.Contains(changed, nameof(KaraokeSoundEffect.DurationDisplay));
+
+        effect.IsPlaying = false;
+        effect.IsPaused = false;
+        Assert.AreEqual("0:12", effect.DurationDisplay);
+    }
+
+    [TestMethod]
+    public void StageObsidianTheme_DefinesExpectedPaletteAndModularStyles()
+    {
+        var demoRoot = FindDemoRootDirectory();
+        var colorsUri = new Uri(Path.Combine(demoRoot, "Assets", "Themes", "Colors.xaml"), UriKind.Absolute).AbsoluteUri;
+        var stylesUri = new Uri(Path.Combine(demoRoot, "Assets", "Themes", "Styles.xaml"), UriKind.Absolute).AbsoluteUri;
+        var xaml = $"""
+            <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                <ResourceDictionary.MergedDictionaries>
+                    <ResourceDictionary Source="{System.Security.SecurityElement.Escape(colorsUri)}"/>
+                    <ResourceDictionary Source="{System.Security.SecurityElement.Escape(stylesUri)}"/>
+                </ResourceDictionary.MergedDictionaries>
+            </ResourceDictionary>
+            """;
+
+        Exception? staEx = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var res = (ResourceDictionary)System.Windows.Markup.XamlReader.Parse(xaml);
+
+                AssertBrushHex(res, "BgDeepBrush", "#121417");
+                AssertBrushHex(res, "BgBaseBrush", "#181B20");
+                AssertBrushHex(res, "BgPanelBrush", "#1F242B");
+                AssertBrushHex(res, "BgCardBrush", "#272D36");
+                AssertBrushHex(res, "BorderSubtleBrush", "#2E3540");
+                AssertBrushHex(res, "AccentPrimaryBrush", "#2563EB");
+                AssertBrushHex(res, "AccentHoverBrush", "#3B82F6");
+                AssertBrushHex(res, "LiveEmeraldBrush", "#10B981");
+                AssertBrushHex(res, "PlayingGreenBrush", "#10B981");
+                AssertBrushHex(res, "DangerBrush", "#EF4444");
+                AssertBrushHex(res, "AmberBrush", "#F59E0B");
+                AssertBrushHex(res, "PausedAmberBrush", "#F59E0B");
+                AssertBrushHex(res, "VioletBrush", "#8B5CF6");
+
+                foreach (var styleKey in new[]
+                {
+                    "FlatButtonStyle",
+                    "AccentButtonStyle",
+                    "TabularNumberTextStyle",
+                    "ObsidianSurfaceCardStyle",
+                    "ObsidianPillBorderStyle",
+                    "ObsidianActionButtonStyle",
+                    "ObsidianPrimaryButtonStyle",
+                    "ObsidianSuccessButtonStyle",
+                    "ObsidianAmberButtonStyle",
+                    "ObsidianDangerButtonStyle",
+                    "StageEventPillButtonStyle",
+                    "SoundboardPadButtonStyle"
+                })
+                {
+                    Assert.IsInstanceOfType<Style>(res[styleKey], $"Missing or invalid style '{styleKey}'.");
+                }
+            }
+            catch (Exception ex)
+            {
+                staEx = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staEx is not null)
+            Assert.Fail($"Theme verification failed: {staEx}");
+    }
+
+    [TestMethod]
+    public void MainViewModel_ModularPropertiesAndSoundboardLogic_WorkCohesively()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-p4-{Guid.NewGuid():N}");
+        var webRoot = Path.Combine(tempDir, "wwwroot");
+        Directory.CreateDirectory(webRoot);
+        File.WriteAllText(Path.Combine(webRoot, "index.html"), "<html>ok</html>");
+
+        Exception? staEx = null;
+        var thread = new Thread(() =>
+        {
+            MainViewModel? vm = null;
+            SettingsService? settingsSvc = null;
+            BassAudioEngine? audio = null;
+            LocalKaraokeServer? server = null;
+            YouTubeProxyService? youtube = null;
+            IHotkeyService? hotkeys = null;
+
+            try
+            {
+                var db = DatabaseService.CreateForPath(
+                    NullLogger<DatabaseService>.Instance,
+                    Path.Combine(tempDir, "test.db"));
+                db.InitializeAsync().GetAwaiter().GetResult();
+                var repo = new SettingsRepository(db, NullLogger<SettingsRepository>.Instance);
+                settingsSvc = new SettingsService(repo);
+                audio = new BassAudioEngine(NullLogger<BassAudioEngine>.Instance);
+                var fade = new FadeEngine(NullLogger<FadeEngine>.Instance);
+                var crossfade = new CrossfadeEngine(audio, fade, NullLogger<CrossfadeEngine>.Instance);
+                var metadata = new MetadataService();
+                var preload = new PreloadManager(audio, NullLogger<PreloadManager>.Instance);
+                var import = new ImportService(metadata);
+                var project = new ProjectService();
+                var search = new SearchService();
+                hotkeys = new HotkeyService(NullLogger<HotkeyService>.Instance);
+                var videoPlayer = new FakeVideoPlayerService();
+                var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+                youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+                server = new LocalKaraokeServer(
+                    NullLogger<LocalKaraokeServer>.Instance,
+                    hub,
+                    youtube,
+                    webRoot,
+                    Path.Combine(tempDir, "effects.json"),
+                    settingsSvc);
+
+                var services = new ServiceCollection();
+                services.AddSingleton<IFadeEngine>(fade);
+                services.AddSingleton<IMetadataService>(metadata);
+                using var provider = services.BuildServiceProvider();
+
+                vm = new MainViewModel(
+                    provider, audio, import, project, search, settingsSvc,
+                    hotkeys, videoPlayer, preload, crossfade, server);
+                vm.InitializationTask.GetAwaiter().GetResult();
+
+                // 1. Server badge before embedded server starts
+                Assert.AreEqual("huy.sale", vm.EmbeddedServerBadgeText);
+
+                // 2. OBS PROGRAM Tally state transitions
+                Assert.AreEqual("OFF", vm.ProgramTallyState);
+                Assert.AreEqual("● OFFLINE", vm.ProgramTallyText);
+
+                videoPlayer.SetPreviewOnlyOutput();
+                vm.SetKaraokeOutputOn(true);
+                Assert.AreEqual("PREVIEW", vm.ProgramTallyState);
+                Assert.AreEqual("● PREVIEW", vm.ProgramTallyText);
+
+                var primaryScreen = Screen.AllScreens[0];
+                videoPlayer.SetWindowedOutput(true, primaryScreen);
+                vm.RefreshProgramTally();
+                Assert.AreEqual("LIVE", vm.ProgramTallyState);
+                Assert.AreEqual("● LIVE · CỬA SỔ", vm.ProgramTallyText);
+
+                videoPlayer.SetTargetScreen(primaryScreen, forceFullscreen: true);
+                vm.RefreshProgramTally();
+                Assert.AreEqual("LIVE", vm.ProgramTallyState);
+                StringAssert.Contains(vm.ProgramTallyText, "● LIVE · ");
+                StringAssert.EndsWith(vm.ProgramTallyText, " FULL");
+
+                // 3. Header Now-Playing visual states
+                vm.ApplyKaraokeBridgeState("playing", "Nơi Tình Yêu Bắt Đầu");
+                Assert.AreEqual("Playing", vm.KaraokePlaybackVisualState);
+                Assert.AreEqual("Nơi Tình Yêu Bắt Đầu", vm.KaraokeNowTitle);
+
+                vm.ApplyKaraokeBridgeState("paused", null);
+                Assert.AreEqual("Paused", vm.KaraokePlaybackVisualState);
+                Assert.AreEqual("⏸ Nơi Tình Yêu Bắt Đầu", vm.KaraokeNowTitle);
+
+                vm.SetKaraokeStoppedState();
+                Assert.AreEqual("Idle", vm.KaraokePlaybackVisualState);
+                Assert.AreEqual("Idle", vm.KaraokeNowTitle);
+
+                // 4. Soundboard module sync, live progress & hotkey conflict detection
+                var pad1 = new KaraokeSoundEffect { Name = "Vỗ tay", HotkeyText = "Ctrl+1" };
+                var pad2 = new KaraokeSoundEffect { Name = "Cười", HotkeyText = "" };
+                settingsSvc.Current.KaraokeSoundEffects.Add(pad1);
+                settingsSvc.Current.KaraokeSoundEffects.Add(pad2);
+                vm.SyncSoundEffectsFromSettings();
+                Assert.IsTrue(vm.HasSoundEffects);
+                Assert.AreEqual("2", vm.SoundEffectCountText);
+                Assert.AreEqual(2, vm.SoundEffects.Count);
+
+                vm.UpdateSoundEffectLiveProgress(pad1, 2.5, 10.0);
+                Assert.AreEqual(0.25, pad1.PlaybackProgress, 0.0001);
+                vm.ResetSoundEffectProgress(pad1);
+                Assert.AreEqual(0.0, pad1.PlaybackProgress, 0.0001);
+
+                var conflict = vm.GetSoundEffectHotkeyConflict(pad2, "F9");
+                Assert.IsNotNull(conflict, "F9 is reserved for EventMcTalkover and should report a conflict.");
+            }
+            catch (Exception ex)
+            {
+                staEx = ex;
+            }
+            finally
+            {
+                try { vm?.Dispose(); } catch { }
+                try { hotkeys?.Dispose(); } catch { }
+                try { audio?.Dispose(); } catch { }
+                try { server?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+                try { youtube?.Dispose(); } catch { }
+                try { settingsSvc?.Dispose(); } catch { }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+
+        if (staEx is not null)
+            Assert.Fail($"MainViewModel STA test failed: {staEx}");
+    }
+
+    private static string FindDemoRootDirectory()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "ShowCuePlayer.csproj")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException($"Could not locate demo root above {AppContext.BaseDirectory}");
+    }
+
+    private static void AssertBrushHex(ResourceDictionary res, string key, string expectedHex)
+    {
+        Assert.IsTrue(res.Contains(key), $"Missing resource brush '{key}'.");
+        var brush = res[key] as SolidColorBrush;
+        Assert.IsNotNull(brush, $"Resource '{key}' is not a SolidColorBrush.");
+        var actual = $"#{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}";
+        Assert.AreEqual(expectedHex, actual, $"Unexpected color for '{key}'.");
+    }
+}

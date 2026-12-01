@@ -100,6 +100,18 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         _webRootPath = webRootPath;
         _effectsPath = effectsPath;
         _hub.GuestPolicyProvider = BuildGuestPolicy;
+        _hub.QueueModeChanged += OnHubQueueModeChanged;
+    }
+
+    private void OnHubQueueModeChanged(string queueMode)
+    {
+        if (_settings is null) return;
+        var normalized = KaraokeSessionHub.NormalizeQueueMode(queueMode);
+        if (!string.Equals(_settings.Current.QueueMode, normalized, StringComparison.Ordinal))
+        {
+            _settings.Current.QueueMode = normalized;
+            _ = _settings.SaveDebouncedAsync();
+        }
     }
 
     private KaraokeSessionHub.GuestPolicySnapshot BuildGuestPolicy()
@@ -109,7 +121,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             GuestRestrictControls: cur?.GuestModeRestrictControls ?? true,
             MaxQueuedPerGuest: cur?.GuestMaxQueuedSongs ?? 3,
             ShowUpNextBanner: cur?.ShowUpNextBannerOnTv ?? true,
-            YouTubePlaybackMode: "Embed");
+            YouTubePlaybackMode: "Embed",
+            QueueMode: KaraokeSessionHub.NormalizeQueueMode(cur?.QueueMode),
+            ShowStandbyQr: cur?.ShowStandbyQr ?? true);
     }
 
     private static bool IsLoopbackOperator(HttpContext ctx)
@@ -381,7 +395,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
                 youtubePlaybackMode = policy.YouTubePlaybackMode,
                 showUpNextBanner = policy.ShowUpNextBanner,
                 guestRestrictControls = policy.GuestRestrictControls,
-                maxQueuedPerGuest = policy.MaxQueuedPerGuest
+                maxQueuedPerGuest = policy.MaxQueuedPerGuest,
+                queueMode = policy.QueueMode,
+                showStandbyQr = policy.ShowStandbyQr
             }, WebJsonOptions);
         });
 
@@ -395,7 +411,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
                 guestRestrictControls = policy.GuestRestrictControls,
                 maxQueuedPerGuest = policy.MaxQueuedPerGuest,
                 showUpNextBanner = policy.ShowUpNextBanner,
-                youtubePlaybackMode = policy.YouTubePlaybackMode
+                youtubePlaybackMode = policy.YouTubePlaybackMode,
+                queueMode = policy.QueueMode,
+                showStandbyQr = policy.ShowStandbyQr
             }, WebJsonOptions);
         });
 
@@ -472,8 +490,8 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             var isLocalOp = IsLoopbackOperator(ctx);
             var (status, payload) = await _hub.PostCommandAsync(
                 GetString(body, "token"),
-                GetString(body, "command"),
-                body?["data"]?.DeepClone(),
+                GetString(body, "command") ?? GetString(body, "action"),
+                (body?["data"] ?? body?["payload"])?.DeepClone(),
                 GetString(body, "password") ?? headerPwd,
                 isLocalOperator: isLocalOp);
             return Results.Json(payload, WebJsonOptions, statusCode: status);
@@ -866,6 +884,7 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
 
         try
         {
+            _hub.QueueModeChanged -= OnHubQueueModeChanged;
             await _lifecycleGate.WaitAsync().ConfigureAwait(false);
             try
             {

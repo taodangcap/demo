@@ -164,6 +164,7 @@ public sealed class WindowHwndCaptureService : IDisposable
                 oldScaled = SelectObject(hdcScaled, hBmpScaled);
 
                 SetStretchBltMode(hdcScaled, HALFTONE);
+                SetBrushOrgEx(hdcScaled, 0, 0, IntPtr.Zero);
                 StretchBlt(hdcScaled, 0, 0, dstW, dstH, hdcMem, 0, 0, srcW, srcH, SRCCOPY);
 
                 // GetDIBits requires the bitmap to be deselected from its memory DC.
@@ -346,6 +347,9 @@ public sealed class WindowHwndCaptureService : IDisposable
 
     [DllImport("gdi32.dll")]
     private static extern int SetStretchBltMode(IntPtr hdc, int mode);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool SetBrushOrgEx(IntPtr hdc, int x, int y, IntPtr lppt);
 
     [DllImport("gdi32.dll")]
     private static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines,

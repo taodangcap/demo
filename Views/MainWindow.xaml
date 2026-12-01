@@ -8,7 +8,7 @@
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="7zyx Media"
         Icon="pack://application:,,,/Assets/logo.png"
-        Background="{StaticResource BgBaseBrush}"
+        Background="{StaticResource BgDeepBrush}"
         WindowStyle="None"
         ResizeMode="CanResize"
         FontFamily="Segoe UI Variable, Segoe UI, Arial">
@@ -20,34 +20,44 @@
         <helpers:ScreenActiveBrushConverter x:Key="ScreenActiveBrushConverter"/>
 
         <Style x:Key="KaraokeCompactButtonStyle" TargetType="Button"
-               BasedOn="{StaticResource AppActionButtonStyle}">
+               BasedOn="{StaticResource ObsidianActionButtonStyle}">
             <Setter Property="Height" Value="32"/>
             <Setter Property="MinWidth" Value="0"/>
             <Setter Property="Padding" Value="10,0"/>
-            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="FontSize" Value="11"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Background" Value="#252A2F"/>
-            <Setter Property="Foreground" Value="#F2F4F6"/>
         </Style>
         <Style x:Key="KaraokePrimaryButtonStyle" TargetType="Button"
-               BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-            <Setter Property="Background" Value="#1976D2"/>
-            <Setter Property="Foreground" Value="White"/>
+               BasedOn="{StaticResource ObsidianPrimaryButtonStyle}">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
         <Style x:Key="KaraokeSuccessButtonStyle" TargetType="Button"
-               BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-            <Setter Property="Background" Value="#157347"/>
-            <Setter Property="Foreground" Value="White"/>
+               BasedOn="{StaticResource ObsidianSuccessButtonStyle}">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
         <Style x:Key="KaraokeWarningButtonStyle" TargetType="Button"
-               BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-            <Setter Property="Background" Value="#765707"/>
-            <Setter Property="Foreground" Value="White"/>
+               BasedOn="{StaticResource ObsidianAmberButtonStyle}">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
         <Style x:Key="KaraokeDangerButtonStyle" TargetType="Button"
-               BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-            <Setter Property="Background" Value="#B52B35"/>
-            <Setter Property="Foreground" Value="White"/>
+               BasedOn="{StaticResource ObsidianDangerButtonStyle}">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
     </Window.Resources>
 
@@ -58,57 +68,189 @@
 
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="40"/>   <!-- unified header -->
+            <RowDefinition Height="48"/>   <!-- unified Stage Obsidian header -->
             <RowDefinition Height="*"/>    <!-- workspace -->
-            <RowDefinition Height="24"/>   <!-- status bar -->
+            <RowDefinition Height="26"/>   <!-- status bar -->
         </Grid.RowDefinitions>
 
-        <!-- ══════════════ UNIFIED HEADER (title + tools, 1 row) ══════════════ -->
-        <Border Grid.Row="0" Background="{StaticResource BgDeepBrush}"
+        <!-- ══════════════ UNIFIED STAGE OBSIDIAN HEADER BAR ══════════════ -->
+        <Border Grid.Row="0" Background="{StaticResource BgBaseBrush}"
                 BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
                 MouseDown="TitleBar_MouseDown">
-            <Grid>
+            <Grid Margin="12,0,4,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>   <!-- brand -->
-                    <ColumnDefinition Width="*"/>      <!-- tools (scroll if narrow) -->
-                    <ColumnDefinition Width="Auto"/>   <!-- chrome -->
+                    <ColumnDefinition Width="*"/>      <!-- live Now-Playing pill -->
+                    <ColumnDefinition Width="Auto"/>   <!-- stage controls + chrome -->
                 </Grid.ColumnDefinitions>
 
                 <!-- Brand / drag zone -->
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,14,0">
-                    <Border Width="25" Height="25" CornerRadius="6" Background="#1D313A" Margin="0,0,8,0">
-                        <Image Source="pack://application:,,,/Assets/logo.png" Width="16" Height="16"
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Border Width="28" Height="28" CornerRadius="7"
+                            Background="{StaticResource BgPanelBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1"
+                            Margin="0,0,9,0">
+                        <Image Source="pack://application:,,,/Assets/logo.png" Width="17" Height="17"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
                     </Border>
                     <TextBlock Text="7ZYX MEDIA"
                                Foreground="{StaticResource TextPrimaryBrush}"
-                               FontSize="12" FontWeight="SemiBold"
+                               FontSize="12.5" FontWeight="Bold"
                                VerticalAlignment="Center"
-                               MaxWidth="160" TextTrimming="CharacterEllipsis"
+                               MaxWidth="150" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding ProjectName}"/>
-                    <Border Background="#183C2E" BorderBrush="#256347" BorderThickness="1"
-                            CornerRadius="8" Padding="7,2" Margin="8,0,0,0">
-                        <TextBlock Text="KARAOKE" Foreground="#67E8A4" FontSize="9" FontWeight="Bold"/>
+                    <Border Background="{StaticResource LiveEmeraldSubtleBrush}"
+                            BorderBrush="{StaticResource LiveEmeraldBorderBrush}"
+                            BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="8,0,0,0"
+                            VerticalAlignment="Center">
+                        <TextBlock Text="KARAOKE" Foreground="{StaticResource LiveEmeraldBrush}"
+                                   FontSize="9.5" FontWeight="Bold"/>
                     </Border>
                 </StackPanel>
 
-                <TextBlock Grid.Column="1" Text="{Binding ProjectName, StringFormat=DỰ ÁN  ·  {0}}"
-                           Margin="12,0" IsHitTestVisible="False"
-                           Foreground="{StaticResource TextMutedBrush}" FontSize="10"
-                           VerticalAlignment="Center" HorizontalAlignment="Center"
-                           TextTrimming="CharacterEllipsis"/>
+                <!-- Compact Live Now-Playing Indicator Pill -->
+                <Border Grid.Column="1" Height="34" MaxWidth="540"
+                        HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Margin="6,0,12,0" Padding="11,0" CornerRadius="8"
+                        Background="{StaticResource BgDeepBrush}" BorderThickness="1"
+                        ToolTip="{Binding KaraokeNowTitle}">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="{StaticResource BorderSubtleBrush}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding KaraokePlaybackVisualState}" Value="Playing">
+                                    <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBorderBrush}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding KaraokePlaybackVisualState}" Value="Paused">
+                                    <Setter Property="BorderBrush" Value="{StaticResource AmberBorderBrush}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,8,0">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{StaticResource BorderStrongBrush}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding KaraokePlaybackVisualState}" Value="Playing">
+                                            <Setter Property="Fill" Value="{StaticResource LiveEmeraldBrush}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding KaraokePlaybackVisualState}" Value="Paused">
+                                            <Setter Property="Fill" Value="{StaticResource AmberBrush}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="ĐANG PHÁT" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"
+                                   Margin="0,0,8,0"/>
+                        <Rectangle Width="1" Height="13" Fill="{StaticResource BorderSubtleBrush}"
+                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock Text="{Binding KaraokeNowTitle}"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"
+                                   MaxWidth="380" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
 
-                <!-- Window chrome -->
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                    <Button x:Name="BtnOpenSettings" Content="⚙"
-                            Style="{StaticResource WindowChromeButtonStyle}"
+                <!-- Header Tools + Window Chrome -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <!-- MC Talkover (F9) -->
+                    <Button x:Name="BtnMcTalkover" Height="34" Margin="0,0,6,0" Padding="12,0"
+                            Focusable="False" Click="BtnMcTalkover_Click"
+                            ToolTip="Hạ êm nhạc nền xuống mức MC Nói để phát biểu (Phím tắt: F9)">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
+                                <Setter Property="Content" Value="🎤 MC NÓI (F9)"/>
+                                <Setter Property="Background" Value="{StaticResource AmberSubtleBrush}"/>
+                                <Setter Property="BorderBrush" Value="{StaticResource AmberBorderBrush}"/>
+                                <Setter Property="Foreground" Value="#FCD34D"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsMcTalkoverActive}" Value="True">
+                                        <Setter Property="Content" Value="🎤 MC · ĐANG HẠ (F9)"/>
+                                        <Setter Property="Background" Value="{StaticResource AmberBrush}"/>
+                                        <Setter Property="BorderBrush" Value="#FDE68A"/>
+                                        <Setter Property="Foreground" Value="#121417"/>
+                                        <Setter Property="FontWeight" Value="Bold"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                    </Button>
+
+                    <!-- Server Status Badge (LAN :19191 / huy.sale) -->
+                    <Button Height="34" Margin="0,0,6,0" Padding="10,0" Focusable="False"
+                            Click="BtnKaraokeShareQr_Click"
+                            ToolTip="Trạng thái máy chủ Karaoke (bấm để mở cấu hình LAN &amp; mã QR)">
+                        <Button.Style>
+                            <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
+                                <Setter Property="Background" Value="{StaticResource AmberSubtleBrush}"/>
+                                <Setter Property="BorderBrush" Value="{StaticResource AmberBorderBrush}"/>
+                                <Setter Property="Foreground" Value="#FCD34D"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsEmbeddedServerRunning}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource BgPanelBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource BorderSubtleBrush}"/>
+                                        <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsLanServerListening}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource LiveEmeraldSubtleBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBorderBrush}"/>
+                                        <Setter Property="Foreground" Value="#6EE7B7"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Button.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,6,0">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{StaticResource AmberBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsEmbeddedServerRunning}" Value="True">
+                                                <Setter Property="Fill" Value="{StaticResource AccentHoverBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsLanServerListening}" Value="True">
+                                                <Setter Property="Fill" Value="{StaticResource LiveEmeraldBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock Text="{Binding EmbeddedServerBadgeText}"
+                                       FontSize="11" FontWeight="SemiBold"
+                                       Style="{StaticResource TabularNumberTextStyle}"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Reload Web & TV -->
+                    <Button Content="🔄 TẢI LẠI" Height="34" Padding="11,0" Margin="0,0,6,0"
+                            Focusable="False"
+                            Style="{StaticResource ObsidianActionButtonStyle}"
+                            Foreground="#93C5FD"
+                            IsEnabled="{Binding IsKaraokeConfigurationEnabled}"
+                            Click="BtnKaraokeRefreshAll_Click"
+                            ToolTip="Tải lại khung chọn bài và màn hình TV"/>
+
+                    <!-- Settings & Updates -->
+                    <Button x:Name="BtnOpenSettings" Content="⚙" Width="36" Height="34" Margin="0,0,2,0"
+                            Style="{StaticResource ToolbarIconButtonStyle}"
                             Command="{Binding OpenSettingsCommand}"
+                            FontSize="14"
                             ToolTip="Cài đặt (API nội bộ, tự bật Karaoke, Hotkeys, Audio)"/>
-                    <Button x:Name="BtnCheckUpdates" Content="↻"
-                            Style="{StaticResource WindowChromeButtonStyle}"
+                    <Button x:Name="BtnCheckUpdates" Content="⬇" Width="36" Height="34" Margin="0,0,2,0"
+                            Style="{StaticResource ToolbarIconButtonStyle}"
                             Click="BtnCheckUpdates_Click"
+                            FontSize="13"
                             ToolTip="Kiểm tra cập nhật GitHub"/>
+
+                    <Rectangle Style="{StaticResource ToolbarDividerStyle}"/>
+
+                    <!-- Clean Window Chrome -->
                     <Button x:Name="BtnMinimize" Content="─" Style="{StaticResource WindowChromeButtonStyle}"
                             Click="BtnMinimize_Click"/>
                     <Button x:Name="BtnMaximize" Content="□" Style="{StaticResource WindowChromeButtonStyle}"
@@ -119,236 +261,165 @@
             </Grid>
         </Border>
 
-        <!-- Karaoke-only workspace. Legacy Show/Mixer controls stay hidden for data compatibility. -->
-        <Grid x:Name="KaraokeOnlyWorkspace" Grid.Row="1" Margin="12,10,12,10">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
+        <!-- Karaoke-only workspace -->
+        <Grid x:Name="KaraokeOnlyWorkspace" Grid.Row="1" Margin="10,10,10,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*" MinWidth="320"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*" MinWidth="300" MaxWidth="420"/>
+            </Grid.ColumnDefinitions>
 
-            <Border Grid.Row="0" Background="#111519"
-                    BorderBrush="#303840" BorderThickness="1"
-                    CornerRadius="8" Padding="6" Margin="0,0,0,8">
+            <!-- ══════════════ LEFT COLUMN: WEB OPERATOR DESK ══════════════ -->
+            <Border Grid.Column="0" Style="{StaticResource ObsidianSurfaceCardStyle}" ClipToBounds="True">
                 <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-
-                    <!-- Tải lại trang nhanh -->
-                    <Border Grid.Column="0" Background="#1A1F24" BorderBrush="#343C43"
-                            BorderThickness="1" CornerRadius="6" Padding="5,3">
-                        <Button Content="↻ TẢI LẠI" Height="30" Padding="12,0"
-                                Style="{StaticResource KaraokeCompactButtonStyle}"
-                                Foreground="#6FC3FF"
-                                IsEnabled="{Binding IsKaraokeConfigurationEnabled}"
-                                Click="BtnKaraokeRefreshAll_Click"
-                                ToolTip="Tải lại khung chọn bài và màn hình TV"/>
-                    </Border>
-
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="14,0"
-                                HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock Text="ĐANG PHÁT" Foreground="#6F7A83" FontSize="9" FontWeight="Bold"
-                                   VerticalAlignment="Center" Margin="0,0,7,0"/>
-                        <TextBlock Text="{Binding KaraokeNowTitle}" Foreground="#DDE3E8" FontSize="11"
-                                   FontWeight="SemiBold" VerticalAlignment="Center"
-                                   MaxWidth="520" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
-
-                    <!-- Transport chính -->
-                    <Border Grid.Column="2" Background="#1A1F24" BorderBrush="#343C43"
-                            BorderThickness="1" CornerRadius="6" Padding="5,3">
-                        <StackPanel Orientation="Horizontal">
-                            <Button x:Name="BtnMcTalkover" Height="30" Margin="0,0,6,0"
-                                    Click="BtnMcTalkover_Click"
-                                    ToolTip="Hạ êm nhạc nền xuống mức MC Nói để phát biểu (Phím tắt: F9)">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="44"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Margin="14,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <fa:IconBlock Grid.Column="0" Icon="Microphone" FontSize="14"
+                                      Foreground="{StaticResource AmberBrush}"
+                                      VerticalAlignment="Center" Margin="0,0,9,0"/>
+                        <TextBlock Grid.Column="1" Text="CHỌN BÀI &amp; HÀNG CHỜ"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Background="{StaticResource AccentSubtleBrush}"
+                                    BorderBrush="{StaticResource AccentPrimaryBrush}"
+                                    BorderThickness="1" CornerRadius="7" Padding="8,4" Margin="0,0,6,0"
+                                    VerticalAlignment="Center"
+                                    Visibility="{Binding AllowLanRemoteAccess, Converter={StaticResource BoolToVisibilityConverter}}"
+                                    ToolTip="Số thiết bị điện thoại/remote đang kết nối vào phòng này">
+                                <TextBlock Text="{Binding ConnectedRemoteBadgeText}"
+                                           Foreground="#93C5FD" FontSize="11" FontWeight="SemiBold"
+                                           Style="{StaticResource TabularNumberTextStyle}"/>
+                            </Border>
+                            <Button Content="📱 QR / ĐT" Height="32" Padding="11,0" Margin="0,0,6,0"
+                                    Focusable="False"
+                                    Click="BtnKaraokeShareQr_Click"
+                                    ToolTip="Bật/tắt điều khiển bằng điện thoại qua Wi-Fi LAN và hiện mã QR">
                                 <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-                                        <Setter Property="Content" Value="🎤 MC NÓI"/>
-                                        <Setter Property="Background" Value="#2E2347"/>
-                                        <Setter Property="Foreground" Value="#E4D7FF"/>
+                                    <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
+                                        <Setter Property="Height" Value="32"/>
+                                        <Setter Property="FontSize" Value="11"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsMcTalkoverActive}" Value="True">
-                                                <Setter Property="Content" Value="🎤 MC · ĐANG HẠ"/>
-                                                <Setter Property="Background" Value="#B45309"/>
+                                            <DataTrigger Binding="{Binding AllowLanRemoteAccess}" Value="True">
+                                                <Setter Property="Background" Value="{StaticResource AccentPrimaryBrush}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
                                                 <Setter Property="Foreground" Value="White"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </Button.Style>
                             </Button>
-                            <Button Content="▶ PLAY" Height="30" Margin="0,0,4,0"
-                                    Style="{StaticResource KaraokeSuccessButtonStyle}"
-                                    IsEnabled="{Binding IsKaraokeOutputOn}" Click="BtnKaraokePlay_Click"
-                                    ToolTip="Phát / Tiếp tục bài Karaoke"/>
-                            <Button Content="Ⅱ PAUSE" Height="30" Margin="0,0,4,0"
-                                    Style="{StaticResource KaraokeWarningButtonStyle}"
-                                    IsEnabled="{Binding IsKaraokeOutputOn}" Click="BtnKaraokePause_Click"
-                                    ToolTip="Tạm dừng bài Karaoke"/>
-                            <Button Content="↺" Width="32" Height="30" Padding="0" Margin="0,0,4,0"
-                                    Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="13"
-                                    IsEnabled="{Binding IsKaraokeOutputOn}" Click="BtnKaraokeReplay_Click"
-                                    ToolTip="Hát lại bài hiện tại từ đầu"/>
-                            <Button Content="⏭" Width="32" Height="30" Padding="0" Margin="0,0,4,0"
-                                    Style="{StaticResource KaraokePrimaryButtonStyle}" FontSize="12"
-                                    IsEnabled="{Binding IsKaraokeOutputOn}" Click="BtnKaraokeNext_Click"
-                                    ToolTip="Qua bài kế tiếp trong hàng chờ"/>
-                            <Button Content="■ DỪNG" Height="30"
-                                    Style="{StaticResource KaraokeDangerButtonStyle}"
-                                    IsEnabled="{Binding IsKaraokeOutputOn}" Click="BtnKaraokeStop_Click"
-                                    ToolTip="Dừng bài đang phát (vẫn giữ phiên Karaoke luôn mở)"/>
+                            <Button Content="↻" Width="32" Height="32" Padding="0" Focusable="False"
+                                    Style="{StaticResource ObsidianActionButtonStyle}" FontSize="13"
+                                    Click="BtnKaraokeReloadRemote_Click"
+                                    ToolTip="Tải lại giao diện chọn bài (không ngắt nhạc đang phát)"/>
                         </StackPanel>
+                    </Grid>
+                    <Border Grid.Row="1" Background="{StaticResource BgDeepBrush}"
+                            BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0">
+                        <wv2:WebView2 x:Name="KaraokeOnlyControlWebView" DefaultBackgroundColor="#121417"/>
                     </Border>
                 </Grid>
             </Border>
 
-            <Grid Grid.Row="1">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="2*" MinWidth="320"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="*" MinWidth="280" MaxWidth="400"/>
-                </Grid.ColumnDefinitions>
+            <!-- ══════════════ RIGHT COLUMN: OBS PROGRAM + STAGE BAR + SOUNDBOARD ══════════════ -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="10"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
 
-                <Border Grid.Column="0" Background="{StaticResource BgPanelBrush}"
-                        BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
-                        CornerRadius="7" ClipToBounds="True">
+                <!-- OBS Studio-Inspired PROGRAM & Stage Event Card -->
+                <Border x:Name="ProgramCardBorder" Grid.Row="0"
+                        Background="{StaticResource BgBaseBrush}"
+                        BorderThickness="1.5" CornerRadius="10" Padding="10" VerticalAlignment="Top">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="{StaticResource BorderSubtleBrush}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding ProgramTallyState}" Value="LIVE">
+                                    <Setter Property="BorderBrush" Value="{StaticResource DangerBrush}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
                     <Grid>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="38"/>
-                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="30"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Grid Margin="12,0">
+
+                        <!-- OBS PROGRAM Tally Header -->
+                        <Grid Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <fa:IconBlock Grid.Column="0" Icon="Microphone" FontSize="15" Foreground="#FFB300"
-                                          VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <TextBlock Grid.Column="1" Text="CHỌN BÀI &amp; HÀNG CHỜ" Foreground="White"
-                                       FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
-                            <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                                <Border CornerRadius="8" Padding="8,3" Margin="0,0,5,0" BorderThickness="1" VerticalAlignment="Center"
-                                        ToolTip="Trạng thái máy chủ nội bộ (mặc định khóa khách LAN — chỉ máy chủ điều khiển; có thể đổi trong Cài đặt ⚙)">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Background" Value="#292416"/>
-                                            <Setter Property="BorderBrush" Value="#5C4A1D"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsEmbeddedServerRunning}" Value="True">
-                                                    <Setter Property="Background" Value="#123124"/>
-                                                    <Setter Property="BorderBrush" Value="#236647"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <TextBlock Text="{Binding EmbeddedServerBadgeText}" FontSize="10" FontWeight="Bold">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="#FFD54F"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsEmbeddedServerRunning}" Value="True">
-                                                        <Setter Property="Foreground" Value="#7CF2B2"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </Border>
-                                <Border Background="#192534" BorderBrush="#2C4766" BorderThickness="1"
-                                        CornerRadius="8" Padding="7,3" Margin="0,0,5,0" VerticalAlignment="Center"
-                                        Visibility="{Binding AllowLanRemoteAccess, Converter={StaticResource BoolToVisibilityConverter}}"
-                                        ToolTip="Số thiết bị điện thoại/remote đang kết nối vào phòng này">
-                                    <TextBlock Text="{Binding ConnectedRemoteBadgeText}" Foreground="#9CD0FF"
-                                               FontSize="10" FontWeight="SemiBold"/>
-                                </Border>
-                                <Button Content="📱 QR / ĐT" Height="26" Padding="9,0" Margin="0,0,5,0"
-                                        FontSize="10"
-                                        Click="BtnKaraokeShareQr_Click"
-                                        ToolTip="Bật/tắt điều khiển bằng điện thoại qua Wi-Fi LAN và hiện mã QR">
-                                    <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding AllowLanRemoteAccess}" Value="True">
-                                                    <Setter Property="Background" Value="#1976D2"/>
-                                                    <Setter Property="Foreground" Value="White"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                </Button>
-                                <Button Content="↻" Width="28" Height="26" Padding="0"
-                                        Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="12"
-                                        Click="BtnKaraokeReloadRemote_Click"
-                                        ToolTip="Tải lại giao diện chọn bài (không ngắt nhạc đang phát)"/>
-                            </StackPanel>
-                        </Grid>
-                        <Border Grid.Row="1" Background="#151515" BorderBrush="{StaticResource BorderSubtleBrush}"
-                                BorderThickness="0,1,0,0">
-                            <wv2:WebView2 x:Name="KaraokeOnlyControlWebView" DefaultBackgroundColor="#222222"/>
-                        </Border>
-                    </Grid>
-                </Border>
 
-                <Grid Grid.Column="2">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="6"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
+                            <TextBlock Grid.Column="0" Text="PROGRAM"
+                                       Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
 
-                    <Border x:Name="ProgramCardBorder" Grid.Row="0" Background="#080A0C" BorderThickness="1.5"
-                            CornerRadius="8" Padding="6" VerticalAlignment="Top">
-                        <Border.Style>
-                            <Style TargetType="Border">
-                                <Setter Property="BorderBrush" Value="#394149"/>
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsKaraokeOutputOn}" Value="True">
-                                        <Setter Property="BorderBrush" Value="#EF4040"/>
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </Border.Style>
-                    <Grid>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="28"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <Ellipse Grid.Column="0" Width="8" Height="8" Margin="3,0,7,0" VerticalAlignment="Center">
-                                <Ellipse.Style>
-                                    <Style TargetType="Ellipse">
-                                        <Setter Property="Fill" Value="#666"/>
+                            <!-- Tally Indicator Pill -->
+                            <Border x:Name="ProgramTallyPill" Grid.Column="1"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Margin="8,0,6,0" CornerRadius="12" Padding="10,4" BorderThickness="1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{StaticResource BgDeepBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource BorderSubtleBrush}"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsKaraokeOutputOn}" Value="True">
-                                                <Setter Property="Fill" Value="#00E676"/>
+                                            <DataTrigger Binding="{Binding ProgramTallyState}" Value="PREVIEW">
+                                                <Setter Property="Background" Value="{StaticResource BgPanelBrush}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource BorderDefaultBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ProgramTallyState}" Value="LIVE">
+                                                <Setter Property="Background" Value="{StaticResource LiveEmeraldSubtleBrush}"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBrush}"/>
+                                                <Setter Property="Effect" Value="{StaticResource LiveEmeraldGlowEffect}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
-                                </Ellipse.Style>
-                            </Ellipse>
-                            <TextBlock Grid.Column="1" Text="PROGRAM" Foreground="#F5F7F9" FontSize="12"
-                                       FontWeight="Bold" VerticalAlignment="Center"/>
-                            <Border Grid.Column="2" Background="#1B252C" BorderBrush="#35434C" BorderThickness="1"
-                                    CornerRadius="8" Padding="7,2" VerticalAlignment="Center" Margin="0,0,4,0">
-                                <TextBlock Text="{Binding ProgramOutputModeText}"
-                                           Foreground="#9DC5DB" FontSize="10" FontWeight="SemiBold"/>
+                                </Border.Style>
+                                <TextBlock Text="{Binding ProgramTallyText}"
+                                           FontSize="10" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource TabularNumberTextStyle}">
+                                            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProgramTallyState}" Value="PREVIEW">
+                                                    <Setter Property="Foreground" Value="#93C5FD"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding ProgramTallyState}" Value="LIVE">
+                                                    <Setter Property="Foreground" Value="#6EE7B7"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                             </Border>
-                            <Button Grid.Column="3" Content="⋮" Width="24" Height="22" Padding="0"
-                                    Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="13"
-                                    Click="BtnProgramMenu_Click" ToolTip="Tùy chọn màn hình chiếu &amp; chụp ảnh Program"/>
+
+                            <Button Grid.Column="2" Content="⋮" Width="28" Height="28" Padding="0"
+                                    Focusable="False"
+                                    Style="{StaticResource ObsidianActionButtonStyle}" FontSize="13"
+                                    Click="BtnProgramMenu_Click"
+                                    ToolTip="Tùy chọn màn hình chiếu &amp; chụp ảnh Program"/>
                         </Grid>
 
+                        <!-- Pure Black 16:9 Program Frame (Wave 1 DWM + Capture Fallback preserved) -->
                         <Grid x:Name="KaraokeOnlyProgramFrame" Grid.Row="1"
-                              Background="Black" ClipToBounds="True" MaxHeight="152"
+                              Background="#000000" ClipToBounds="True" MaxHeight="152"
                               SizeChanged="KaraokeOnlyProgramFrame_SizeChanged">
                             <helpers:DwmThumbnailHost x:Name="KaraokeOnlyProgramDwmHost"
                                                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
@@ -357,24 +428,31 @@
                                    RenderOptions.BitmapScalingMode="HighQuality"/>
                             <StackPanel x:Name="KaraokeOnlyProgramPlaceholder"
                                         HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <fa:IconBlock Icon="Tv" FontSize="30" Foreground="#3D454D"
+                                <fa:IconBlock Icon="Tv" FontSize="28" Foreground="{StaticResource BorderStrongBrush}"
                                               HorizontalAlignment="Center"/>
-                                <TextBlock Text="ĐANG KHỞI TẠO PROGRAM…" Foreground="#88939E" FontSize="11"
-                                           FontWeight="Bold" Margin="0,6,0,0" HorizontalAlignment="Center"/>
+                                <TextBlock Text="ĐANG KHỞI TẠO PROGRAM…"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="11" FontWeight="Bold" Margin="0,6,0,0"
+                                           HorizontalAlignment="Center"/>
                                 <TextBlock Text="Hệ thống Karaoke luôn tự động mở"
-                                           Foreground="#636D77" FontSize="10" Margin="0,2,0,0"/>
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="10" Margin="0,2,0,0" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Grid>
 
-                        <StackPanel Grid.Row="2" Margin="2,6,2,0">
-                            <Grid Margin="0,0,0,5">
+                        <!-- Playback Time, Audio, Display & Stage Event Pills -->
+                        <StackPanel Grid.Row="2" Margin="0,8,0,0">
+                            <!-- Seek & Elapsed / Duration -->
+                            <Grid Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="36"/>
+                                    <ColumnDefinition Width="40"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="38"/>
+                                    <ColumnDefinition Width="42"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="KaraokeElapsedText" Text="0:00" Foreground="#A0ACB6"
-                                           FontSize="10" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="KaraokeElapsedText" Text="0:00"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                           Style="{StaticResource TabularNumberTextStyle}"/>
                                 <Slider x:Name="KaraokeProgressSlider" Grid.Column="1" Minimum="0" Maximum="1"
                                         IsMoveToPointEnabled="True"
                                         IsEnabled="{Binding IsKaraokeOutputOn}"
@@ -383,15 +461,19 @@
                                         PreviewMouseLeftButtonUp="KaraokeProgressSlider_LostMouseCapture"
                                         LostMouseCapture="KaraokeProgressSlider_LostMouseCapture"/>
                                 <TextBlock x:Name="KaraokeDurationText" Grid.Column="2" Text="0:00"
-                                           Foreground="#A0ACB6" FontSize="10" HorizontalAlignment="Right"
-                                           VerticalAlignment="Center"/>
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="10.5" FontWeight="SemiBold"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Style="{StaticResource TabularNumberTextStyle}"/>
                             </Grid>
-                            <Grid>
+
+                            <!-- Master Volume + Mute -->
+                            <Grid Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="68"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="40"/>
-                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="42"/>
+                                    <ColumnDefinition Width="36"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="ÂM LƯỢNG" Foreground="{StaticResource TextSecondaryBrush}"
                                            FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"
@@ -401,349 +483,607 @@
                                         ToolTip="Kéo để chỉnh âm lượng máy tính (đồng bộ trực tiếp với loa Windows)"
                                         Style="{StaticResource HorizontalSliderStyle}"/>
                                 <TextBlock Grid.Column="2" Text="{Binding MasterVolume, StringFormat={}{0:P0}}"
-                                           Foreground="White" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                <Button x:Name="KaraokeMuteButton" Grid.Column="3" Width="30" Height="26"
-                                        Margin="4,0,0,0" Padding="0" Click="BtnKaraokeMute_Click"
-                                        Style="{StaticResource KaraokeCompactButtonStyle}" ToolTip="Tắt / bật tiếng máy tính (Windows)">
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="11" FontWeight="SemiBold"
+                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                           Style="{StaticResource TabularNumberTextStyle}"/>
+                                <Button x:Name="KaraokeMuteButton" Grid.Column="3" Width="32" Height="32"
+                                        Margin="4,0,0,0" Padding="0" Focusable="False"
+                                        Click="BtnKaraokeMute_Click"
+                                        Style="{StaticResource ObsidianActionButtonStyle}"
+                                        ToolTip="Tắt / bật tiếng máy tính (Windows)">
                                     <TextBlock x:Name="KaraokeMuteIcon" Text="🔊" FontSize="13"
                                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Button>
                             </Grid>
-                            <Grid Margin="0,5,0,0">
+
+                            <!-- AUDIO OUT -->
+                            <Grid Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="68"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="36"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="AUDIO OUT" Foreground="{StaticResource TextSecondaryBrush}"
                                            FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="KaraokeAudioOutputCombo" Grid.Column="1" Height="26"
+                                <ComboBox x:Name="KaraokeAudioOutputCombo" Grid.Column="1" Height="32"
                                           Style="{StaticResource DarkComboBoxStyle}"
                                           ItemsSource="{Binding KaraokeAudioOutputDevices, ElementName=MainRoot}"
                                           DisplayMemberPath="Name" SelectedValuePath="Id"
                                           MaxDropDownHeight="240"
                                           SelectionChanged="KaraokeAudioOutputCombo_SelectionChanged"
                                           ToolTip="Chọn mixer/thiết bị phát cho Karaoke và hiệu ứng"/>
-                                <Button Grid.Column="2" Content="↻" Width="30" Height="26" Margin="4,0,0,0"
-                                        Padding="0" Style="{StaticResource KaraokeCompactButtonStyle}"
+                                <Button Grid.Column="2" Content="↻" Width="32" Height="32" Margin="4,0,0,0"
+                                        Padding="0" Focusable="False"
+                                        Style="{StaticResource ObsidianActionButtonStyle}"
                                         Click="RefreshKaraokeAudioOutputs_Click" ToolTip="Quét lại thiết bị âm thanh"/>
                             </Grid>
-                            <Grid Margin="0,5,0,0">
+
+                            <!-- MÀN FULL -->
+                            <Grid Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="68"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="36"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="MÀN FULL" Foreground="{StaticResource TextSecondaryBrush}"
                                            FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="KaraokeVideoScreenCombo" Grid.Column="1" Height="26"
+                                <ComboBox x:Name="KaraokeVideoScreenCombo" Grid.Column="1" Height="32"
                                           Style="{StaticResource DarkComboBoxStyle}"
                                           ItemsSource="{Binding VideoScreens}"
                                           SelectedItem="{Binding SelectedVideoScreen, Mode=TwoWay}"
                                           DisplayMemberPath="DisplayName"
                                           MaxDropDownHeight="240"
                                           ToolTip="Chọn màn hình để chiếu Fullscreen (Màn 1, Màn 2 hoặc Tự động)"/>
-                                <Button Grid.Column="2" Content="↻" Width="30" Height="26" Margin="4,0,0,0"
-                                        Padding="0" Style="{StaticResource KaraokeCompactButtonStyle}"
+                                <Button Grid.Column="2" Content="↻" Width="32" Height="32" Margin="4,0,0,0"
+                                        Padding="0" Focusable="False"
+                                        Style="{StaticResource ObsidianActionButtonStyle}"
                                         Command="{Binding RefreshVideoScreensCommand}" ToolTip="Quét lại danh sách màn hình cắm ngoài"/>
                             </Grid>
-                            <!-- Thanh điều khiển sân khấu sự kiện 1-Click -->
-                            <Grid Margin="0,6,0,0">
+
+                            <!-- Illuminated 1-Click Stage Event State Pills (NỀN · ĐEN · ĐẾM · CHỮ) -->
+                            <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="🖼 NỀN" Height="26" Margin="0,0,3,0" Padding="4,0"
+
+                                <!-- NỀN (Backdrop) -->
+                                <Button Grid.Column="0" Height="34" Margin="0,0,4,0" Focusable="False"
                                         Click="BtnEventBackdrop_Click"
                                         MouseRightButtonUp="BtnEventBackdrop_RightClick"
                                         ToolTip="Bật/tắt ảnh nền sự kiện (Backdrop) lên màn hình chiếu · Chuột phải để chọn ảnh nhanh">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                        <Style TargetType="Button" BasedOn="{StaticResource StageEventPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsEventBackdropActive}" Value="True">
-                                                    <Setter Property="Background" Value="#3F51B5"/>
+                                                    <Setter Property="Background" Value="{StaticResource AccentPrimaryBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
                                                     <Setter Property="Foreground" Value="White"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{StaticResource BorderStrongBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsEventBackdropActive}" Value="True">
+                                                            <Setter Property="Fill" Value="White"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="🖼 NỀN" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </Button>
-                                <Button Grid.Column="1" Content="⬛ ĐEN" Height="26" Margin="0,0,3,0" Padding="4,0"
+
+                                <!-- ĐEN (Blackout) -->
+                                <Button Grid.Column="1" Height="34" Margin="0,0,4,0" Focusable="False"
                                         Click="BtnEventBlackout_Click"
                                         ToolTip="Tắt đen toàn bộ màn hình chiếu ngay lập tức (nhạc và phiên vẫn giữ)">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                        <Style TargetType="Button" BasedOn="{StaticResource StageEventPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsLedBlackout}" Value="True">
-                                                    <Setter Property="Background" Value="#B52B35"/>
+                                                    <Setter Property="Background" Value="{StaticResource DangerBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#FCA5A5"/>
                                                     <Setter Property="Foreground" Value="White"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{StaticResource BorderStrongBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsLedBlackout}" Value="True">
+                                                            <Setter Property="Fill" Value="White"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="⬛ ĐEN" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </Button>
-                                <Button Grid.Column="2" Content="⏱ ĐẾM" Height="26" Margin="0,0,3,0" Padding="4,0"
+
+                                <!-- ĐẾM (Countdown) -->
+                                <Button Grid.Column="2" Height="34" Margin="0,0,4,0" Focusable="False"
                                         Click="BtnEventCountdown_Click"
                                         ToolTip="Bật đồng hồ đếm ngược sân khấu lên màn LED (10s / 1p / 3p / 5p / Tùy chỉnh)">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                        <Style TargetType="Button" BasedOn="{StaticResource StageEventPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsCountdownActive}" Value="True">
-                                                    <Setter Property="Background" Value="#B45309"/>
-                                                    <Setter Property="Foreground" Value="White"/>
+                                                    <Setter Property="Background" Value="{StaticResource AmberBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#FDE68A"/>
+                                                    <Setter Property="Foreground" Value="#121417"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{StaticResource BorderStrongBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsCountdownActive}" Value="True">
+                                                            <Setter Property="Fill" Value="#121417"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="⏱ ĐẾM" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </Button>
-                                <Button Grid.Column="3" Content="📢 CHỮ" Height="26" Padding="4,0"
+
+                                <!-- CHỮ (Marquee) -->
+                                <Button Grid.Column="3" Height="34" Focusable="False"
                                         Click="BtnEventMarquee_Click"
                                         ToolTip="Chạy dòng chữ thông báo sự kiện trực tiếp lên màn hình chiếu">
                                     <Button.Style>
-                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                        <Style TargetType="Button" BasedOn="{StaticResource StageEventPillButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsMarqueeActive}" Value="True">
-                                                    <Setter Property="Background" Value="#157347"/>
-                                                    <Setter Property="Foreground" Value="White"/>
+                                                    <Setter Property="Background" Value="{StaticResource LiveEmeraldBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#6EE7B7"/>
+                                                    <Setter Property="Foreground" Value="#0A1812"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{StaticResource BorderStrongBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsMarqueeActive}" Value="True">
+                                                            <Setter Property="Fill" Value="#0A1812"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="📢 CHỮ" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </Button>
                             </Grid>
-                            <Grid Margin="0,6,0,0">
+
+                            <!-- Live Marquee Status Preview Chip (visible whenever Marquee is ON) -->
+                            <Border Margin="0,7,0,0" Padding="9,5" CornerRadius="7"
+                                    Background="{StaticResource LiveEmeraldSubtleBrush}"
+                                    BorderBrush="{StaticResource LiveEmeraldBorderBrush}"
+                                    BorderThickness="1"
+                                    Visibility="{Binding IsMarqueeActive, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <Ellipse Width="6" Height="6" Fill="{StaticResource LiveEmeraldBrush}"
+                                                 VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                        <TextBlock Text="CHỮ CHẠY" Foreground="#6EE7B7"
+                                                   FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Focusable="False" Cursor="Hand"
+                                            Background="Transparent" BorderThickness="0" Padding="0"
+                                            HorizontalContentAlignment="Left"
+                                            Click="BtnEventMarquee_Click"
+                                            ToolTip="Bấm để sửa nội dung chữ chạy">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                        <TextBlock Text="{Binding ActiveMarqueeText}"
+                                                   Foreground="#ECFDF5" FontSize="11" FontWeight="Medium"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                    </Button>
+                                    <Button Grid.Column="2" Content="✕" Width="22" Height="22" Padding="0"
+                                            Margin="6,0,0,0" Focusable="False" FontSize="10"
+                                            Style="{StaticResource IconButtonStyle}"
+                                            Foreground="#6EE7B7"
+                                            Click="BtnClearMarqueeQuick_Click"
+                                            ToolTip="Tắt chữ chạy ngay"/>
+                                </Grid>
+                            </Border>
+
+                            <!-- Output Window / Fullscreen Controls -->
+                            <Grid Margin="0,8,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="0.95*"/>
                                     <ColumnDefinition Width="0.95*"/>
                                     <ColumnDefinition Width="1.35*"/>
                                 </Grid.ColumnDefinitions>
-                                <Button Grid.Column="0" Content="ẨN MÀN TV" Height="29" Margin="0,0,4,0"
+                                <Button Grid.Column="0" Content="ẨN MÀN TV" Height="34" Margin="0,0,4,0"
+                                        Focusable="False"
                                         Style="{StaticResource KaraokeWarningButtonStyle}"
                                         IsEnabled="{Binding CanTurnOffExternalOutput}"
                                         Click="BtnProgramOutputOff_Click"
                                         ToolTip="Ẩn màn hình chiếu ngoài, vẫn giữ nhạc và phiên Karaoke đang chạy"/>
-                                <Button Grid.Column="1" Content="CỬA SỔ" Height="29" Margin="0,0,4,0"
+                                <Button Grid.Column="1" Content="CỬA SỔ" Height="34" Margin="0,0,4,0"
+                                        Focusable="False"
                                         Style="{StaticResource KaraokeCompactButtonStyle}"
-                                        Click="BtnProgramScreen1Window_Click" ToolTip="Mở Program dạng cửa sổ thu nhỏ trên màn điều khiển"/>
+                                        Click="BtnProgramScreen1Window_Click"
+                                        ToolTip="Mở Program dạng cửa sổ thu nhỏ trên màn điều khiển"/>
                                 <Button Grid.Column="2" Content="{Binding FullscreenButtonText, FallbackValue='M2 · FULL'}"
-                                        Height="29"
+                                        Height="34" Focusable="False"
                                         Style="{StaticResource KaraokePrimaryButtonStyle}"
                                         IsEnabled="{Binding CanOpenFullscreen}"
                                         ToolTipService.ShowOnDisabled="True"
-                                        Click="BtnProgramScreen2Fullscreen_Click" ToolTip="Chiếu Program toàn màn hình lên màn hình đã chọn ở trên (nhấn Esc để thu về preview)"/>
+                                        Click="BtnProgramScreen2Fullscreen_Click"
+                                        ToolTip="Chiếu Program toàn màn hình lên màn hình đã chọn ở trên (nhấn Esc để thu về preview)"/>
                             </Grid>
                         </StackPanel>
                     </Grid>
                     <Border.ContextMenu>
                         <ContextMenu Opened="ProgramContextMenu_Opened"/>
                     </Border.ContextMenu>
-                    </Border>
+                </Border>
 
-                    <Border Grid.Row="2" Background="{StaticResource BgPanelBrush}"
-                            BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
-                            CornerRadius="7" ClipToBounds="True">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="34"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
+                <!-- Bitfocus Companion-Style Soundboard Panel -->
+                <Border Grid.Row="2" Style="{StaticResource ObsidianSurfaceCardStyle}" ClipToBounds="True">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="42"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
 
-                            <DockPanel Margin="10,0">
-                                <TextBlock Text="♫" Foreground="#FFB300" FontSize="15" FontWeight="Bold"
-                                           VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                <TextBlock Text="HIỆU ỨNG ÂM THANH" Foreground="White" FontSize="11"
-                                           FontWeight="Bold" VerticalAlignment="Center"/>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
-                                            HorizontalAlignment="Right" VerticalAlignment="Center">
-                                    <Button Content="■ DỪNG" Height="24" Padding="8,0" Margin="0,0,4,0"
-                                            Style="{StaticResource KaraokeDangerButtonStyle}" FontSize="10"
-                                            Click="BtnStopAllSoundEffects_Click"/>
-                                    <Button Content="+ THÊM" Height="24" Padding="9,0"
-                                            Style="{StaticResource KaraokePrimaryButtonStyle}"
-                                            FontSize="10" FontWeight="Bold"
-                                            Click="BtnAddSoundEffects_Click"/>
-                                </StackPanel>
-                            </DockPanel>
+                        <DockPanel Margin="12,0">
+                            <TextBlock Text="♫" Foreground="{StaticResource AmberBrush}" FontSize="15" FontWeight="Bold"
+                                       VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="HIỆU ỨNG ÂM THANH" Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                            <Border Background="{StaticResource BgDeepBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                                    BorderThickness="1" CornerRadius="6" Padding="6,1" Margin="8,0,0,0"
+                                    VerticalAlignment="Center"
+                                    Visibility="{Binding HasSoundEffects, Converter={StaticResource BoolToVisibilityConverter}}">
+                                <TextBlock Text="{Binding SoundEffectCountText}"
+                                           Foreground="{StaticResource TextSecondaryBrush}"
+                                           FontSize="10" FontWeight="SemiBold"
+                                           Style="{StaticResource TabularNumberTextStyle}"/>
+                            </Border>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                        HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button Content="■ DỪNG" Height="32" Padding="10,0" Margin="0,0,5,0"
+                                        Focusable="False"
+                                        Style="{StaticResource KaraokeDangerButtonStyle}" FontSize="10.5"
+                                        Click="BtnStopAllSoundEffects_Click"/>
+                                <Button Content="+ THÊM" Height="32" Padding="11,0"
+                                        Focusable="False"
+                                        Style="{StaticResource KaraokePrimaryButtonStyle}"
+                                        FontSize="10.5" FontWeight="Bold"
+                                        Click="BtnAddSoundEffects_Click"/>
+                            </StackPanel>
+                        </DockPanel>
 
-                            <Grid Grid.Row="1" Background="#17191B">
+                        <Border Grid.Row="1" Background="{StaticResource BgDeepBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0">
+                            <Grid>
                                 <TextBlock x:Name="SoundEffectsEmptyText"
                                            Text="Chưa có hiệu ứng&#x0a;Bấm + THÊM để gắn file âm thanh"
-                                           Foreground="#7F8890" FontSize="11" TextAlignment="Center"
+                                           Foreground="{StaticResource TextMutedBrush}" FontSize="11.5" TextAlignment="Center"
                                            HorizontalAlignment="Center" VerticalAlignment="Center"
                                            IsHitTestVisible="False"/>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto"
-                                              HorizontalScrollBarVisibility="Disabled" Padding="4">
-                                    <ItemsControl x:Name="SoundEffectsItemsControl">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <UniformGrid Columns="3" VerticalAlignment="Top"/>
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Button Height="54" Margin="2.5" Padding="4,2"
-                                                        Tag="{Binding}" ToolTip="{Binding FilePath}"
-                                                        Click="SoundEffectButton_Click">
-                                                    <Button.Style>
-                                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
-                                                            <Setter Property="Background" Value="#292D31"/>
-                                                            <Setter Property="BorderBrush" Value="#444A50"/>
-                                                            <Setter Property="BorderThickness" Value="1.5"/>
-                                                            <Setter Property="Foreground" Value="White"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                                                    <Setter Property="Background" Value="#0B6845"/>
-                                                                    <Setter Property="BorderBrush" Value="#00E676"/>
-                                                                </DataTrigger>
-                                                                <DataTrigger Binding="{Binding IsPaused}" Value="True">
-                                                                    <Setter Property="Background" Value="#6A4A08"/>
-                                                                    <Setter Property="BorderBrush" Value="#FFB300"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Button.Style>
-                                                    <StackPanel VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding Name}" FontSize="11" FontWeight="Bold"
-                                                                   TextAlignment="Center" TextWrapping="Wrap"
-                                                                   MaxHeight="30" TextTrimming="CharacterEllipsis"/>
-                                                        <TextBlock FontSize="9" TextAlignment="Center" Margin="0,2,0,0">
-                                                            <TextBlock.Style>
-                                                                <Style TargetType="TextBlock">
-                                                                    <Setter Property="Text" Value="BẤM ĐỂ PHÁT"/>
-                                                                    <Setter Property="Foreground" Value="#9BA4AC"/>
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding IsPlaying}" Value="True">
-                                                                            <Setter Property="Text" Value="■ ĐANG PHÁT"/>
-                                                                            <Setter Property="Foreground" Value="#B9FFD9"/>
-                                                                        </DataTrigger>
-                                                                        <DataTrigger Binding="{Binding IsPaused}" Value="True">
-                                                                            <Setter Property="Text" Value="Ⅱ TẠM DỪNG"/>
-                                                                            <Setter Property="Foreground" Value="#FFE0A3"/>
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </TextBlock.Style>
-                                                        </TextBlock>
-                                                        <TextBlock Text="{Binding HotkeyDisplay}" FontSize="9"
-                                                                   Foreground="#6FC3FF" TextAlignment="Center"
-                                                                   Margin="0,1,0,0" TextTrimming="CharacterEllipsis">
-                                                            <TextBlock.Style>
-                                                                <Style TargetType="TextBlock">
-                                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                                    <Style.Triggers>
-                                                                        <DataTrigger Binding="{Binding HotkeyDisplay}" Value="">
-                                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                                        </DataTrigger>
-                                                                    </Style.Triggers>
-                                                                </Style>
-                                                            </TextBlock.Style>
-                                                        </TextBlock>
-                                                    </StackPanel>
-                                                    <Button.ContextMenu>
-                                                        <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                                            <MenuItem Header="Chỉnh âm lượng / Loop" Click="SoundEffectSelectTransport_Click"/>
-                                                            <Separator/>
-                                                            <MenuItem Header="Đổi tên" Click="SoundEffectRename_Click"/>
-                                                            <MenuItem Header="Đổi file âm thanh" Click="SoundEffectChangeFile_Click"/>
-                                                            <Separator/>
-                                                            <MenuItem Header="Gán / đổi hotkey…" Click="SoundEffectSetHotkey_Click"/>
-                                                            <MenuItem Header="Xóa hotkey" Click="SoundEffectClearHotkey_Click"/>
-                                                            <Separator/>
-                                                            <MenuItem Header="Xóa hiệu ứng" Foreground="#FF6262"
-                                                                      Click="SoundEffectDelete_Click"/>
-                                                        </ContextMenu>
-                                                    </Button.ContextMenu>
-                                                </Button>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </ScrollViewer>
-                            </Grid>
+                                              HorizontalScrollBarVisibility="Disabled" Padding="5">
+                                <ItemsControl x:Name="SoundEffectsItemsControl"
+                                              ItemsSource="{Binding SoundEffects}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Columns="3" VerticalAlignment="Top"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Height="66" Margin="3"
+                                                    Tag="{Binding}" ToolTip="{Binding FilePath}"
+                                                    Click="SoundEffectButton_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource SoundboardPadButtonStyle}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                                <Setter Property="Background" Value="#0C261D"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBrush}"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                                <Setter Property="Background" Value="#291E0B"/>
+                                                                <Setter Property="BorderBrush" Value="{StaticResource AmberBrush}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
 
-                            <Border x:Name="SoundEffectTransportPanel" Grid.Row="2"
-                                    Background="#101214" BorderBrush="#3B4147" BorderThickness="0,1,0,0"
-                                    Padding="8" Visibility="Collapsed">
-                                <StackPanel>
-                                    <DockPanel Margin="1,0,1,4">
-                                        <TextBlock x:Name="SoundEffectTransportTitle" Foreground="White"
-                                                   FontSize="11" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock x:Name="SoundEffectTransportTime" DockPanel.Dock="Right"
-                                                   Foreground="#A8B0B7" FontSize="10" Text="0:00 / 0:00"/>
-                                    </DockPanel>
-                                    <Slider x:Name="SoundEffectSeekSlider" Minimum="0" Maximum="1" Value="0"
+                                                <Grid>
+                                                    <!-- Live Playback Progress Fill across pad background (0% -> 100%) -->
+                                                    <Border RenderTransformOrigin="0,0.5" IsHitTestVisible="False">
+                                                        <Border.RenderTransform>
+                                                            <ScaleTransform ScaleX="{Binding PlaybackProgress}"/>
+                                                        </Border.RenderTransform>
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="Transparent"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                                        <Setter Property="Background" Value="#3410B981"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                                        <Setter Property="Background" Value="#34F59E0B"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                    </Border>
+
+                                                    <!-- Crisp 2.5px bottom progress line -->
+                                                    <Border Height="2.5" VerticalAlignment="Bottom"
+                                                            RenderTransformOrigin="0,0.5" IsHitTestVisible="False">
+                                                        <Border.RenderTransform>
+                                                            <ScaleTransform ScaleX="{Binding PlaybackProgress}"/>
+                                                        </Border.RenderTransform>
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="Transparent"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                                        <Setter Property="Background" Value="{StaticResource LiveEmeraldBrush}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                                        <Setter Property="Background" Value="{StaticResource AmberBrush}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                    </Border>
+
+                                                    <!-- Pad Content: Hotkey Badge, Effect Title, Duration (tabular-nums) -->
+                                                    <Grid Margin="7,5">
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto"/>
+                                                            <RowDefinition Height="*"/>
+                                                            <RowDefinition Height="Auto"/>
+                                                        </Grid.RowDefinitions>
+
+                                                        <!-- Top Row: Playback Indicator + Top-Right Hotkey Badge -->
+                                                        <DockPanel Grid.Row="0" LastChildFill="False">
+                                                            <TextBlock DockPanel.Dock="Left" FontSize="8.5" FontWeight="Bold"
+                                                                       VerticalAlignment="Center">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Text" Value="● READY"/>
+                                                                        <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                                                <Setter Property="Text" Value="▶ LIVE"/>
+                                                                                <Setter Property="Foreground" Value="#6EE7B7"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                                                <Setter Property="Text" Value="Ⅱ PAUSE"/>
+                                                                                <Setter Property="Foreground" Value="#FCD34D"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+
+                                                            <!-- Crisp Top-Right Hotkey Badge -->
+                                                            <Border DockPanel.Dock="Right"
+                                                                    Background="{StaticResource BgDeepBrush}"
+                                                                    BorderBrush="{StaticResource BorderDefaultBrush}"
+                                                                    BorderThickness="1" CornerRadius="4" Padding="5,1"
+                                                                    VerticalAlignment="Center">
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding HotkeyBadgeText}" Value="">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <TextBlock Text="{Binding HotkeyBadgeText}"
+                                                                           FontSize="8.5" FontWeight="Bold"
+                                                                           FontFamily="Consolas" Foreground="#93C5FD"/>
+                                                            </Border>
+                                                        </DockPanel>
+
+                                                        <!-- Center: Effect Title -->
+                                                        <TextBlock Grid.Row="1" Text="{Binding Name}"
+                                                                   FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                                                   TextAlignment="Left" TextWrapping="Wrap"
+                                                                   MaxHeight="28" TextTrimming="CharacterEllipsis"
+                                                                   VerticalAlignment="Center"/>
+
+                                                        <!-- Bottom Row: Loop indicator + Duration (tabular-nums) -->
+                                                        <DockPanel Grid.Row="2" LastChildFill="False">
+                                                            <TextBlock DockPanel.Dock="Left" Text="🔁 LOOP"
+                                                                       FontSize="8.5" FontWeight="Bold"
+                                                                       Foreground="{StaticResource VioletBrush}"
+                                                                       VerticalAlignment="Center">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Loop}" Value="True">
+                                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                            <TextBlock DockPanel.Dock="Right" Text="{Binding DurationDisplay}"
+                                                                       FontSize="9.5" FontWeight="SemiBold"
+                                                                       VerticalAlignment="Center">
+                                                                <TextBlock.Style>
+                                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource TabularNumberTextStyle}">
+                                                                        <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}"/>
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding IsPlaying}" Value="True">
+                                                                                <Setter Property="Foreground" Value="#6EE7B7"/>
+                                                                            </DataTrigger>
+                                                                            <DataTrigger Binding="{Binding IsPaused}" Value="True">
+                                                                                <Setter Property="Foreground" Value="#FCD34D"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </TextBlock.Style>
+                                                            </TextBlock>
+                                                        </DockPanel>
+                                                    </Grid>
+                                                </Grid>
+
+                                                <Button.ContextMenu>
+                                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                        <MenuItem Header="Chỉnh âm lượng / Loop" Click="SoundEffectSelectTransport_Click"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="Đổi tên" Click="SoundEffectRename_Click"/>
+                                                        <MenuItem Header="Đổi file âm thanh" Click="SoundEffectChangeFile_Click"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="Gán / đổi hotkey…" Click="SoundEffectSetHotkey_Click"/>
+                                                        <MenuItem Header="Xóa hotkey" Click="SoundEffectClearHotkey_Click"/>
+                                                        <Separator/>
+                                                        <MenuItem Header="Xóa hiệu ứng" Foreground="#FCA5A5"
+                                                                  Click="SoundEffectDelete_Click"/>
+                                                    </ContextMenu>
+                                                </Button.ContextMenu>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            </Grid>
+                        </Border>
+
+                        <!-- Soundboard Selected Pad Transport & Gain Panel -->
+                        <Border x:Name="SoundEffectTransportPanel" Grid.Row="2"
+                                Background="{StaticResource BgBaseBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
+                                Padding="10" Visibility="Collapsed">
+                            <StackPanel>
+                                <DockPanel Margin="1,0,1,5">
+                                    <TextBlock x:Name="SoundEffectTransportTitle"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               FontSize="11" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="SoundEffectTransportTime" DockPanel.Dock="Right"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               FontSize="10" FontWeight="SemiBold"
+                                               Style="{StaticResource TabularNumberTextStyle}"
+                                               Text="0:00 / 0:00"/>
+                                </DockPanel>
+                                <Slider x:Name="SoundEffectSeekSlider" Minimum="0" Maximum="1" Value="0"
+                                        IsMoveToPointEnabled="True"
+                                        Style="{StaticResource HorizontalSliderStyle}"
+                                        PreviewMouseDown="SoundEffectSeekSlider_PreviewMouseDown"
+                                        PreviewMouseUp="SoundEffectSeekSlider_LostMouseCapture"
+                                        LostMouseCapture="SoundEffectSeekSlider_LostMouseCapture"/>
+                                <Grid Margin="0,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="68"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="42"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="ÂM LƯỢNG" Foreground="{StaticResource TextSecondaryBrush}"
+                                               FontSize="9.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Slider x:Name="SoundEffectVolumeSlider" Grid.Column="1"
+                                            Minimum="0" Maximum="1" Value="1"
                                             IsMoveToPointEnabled="True"
                                             Style="{StaticResource HorizontalSliderStyle}"
-                                            PreviewMouseDown="SoundEffectSeekSlider_PreviewMouseDown"
-                                            PreviewMouseUp="SoundEffectSeekSlider_LostMouseCapture"
-                                            LostMouseCapture="SoundEffectSeekSlider_LostMouseCapture"/>
-                                    <Grid Margin="0,6,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="68"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="42"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="ÂM LƯỢNG" Foreground="#A8B0B7" FontSize="9"
-                                                   FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                        <Slider x:Name="SoundEffectVolumeSlider" Grid.Column="1"
-                                                Minimum="0" Maximum="1" Value="1"
-                                                IsMoveToPointEnabled="True"
-                                                Style="{StaticResource HorizontalSliderStyle}"
-                                                ValueChanged="SoundEffectVolumeSlider_ValueChanged"/>
-                                        <TextBlock x:Name="SoundEffectVolumeText" Grid.Column="2" Text="100%"
-                                                   Foreground="White" FontSize="10" TextAlignment="Right"
-                                                   VerticalAlignment="Center"/>
-                                    </Grid>
-                                    <Grid Margin="0,7,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="1.35*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <Button Grid.Column="0" Content="−10" Height="28" Margin="0,0,4,0"
-                                                Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="9"
-                                                Click="BtnSoundEffectBack10_Click"/>
-                                        <Button x:Name="SoundEffectPlayPauseButton" Grid.Column="1" Content="PLAY" Height="28"
-                                                Margin="0,0,4,0" Style="{StaticResource KaraokePrimaryButtonStyle}"
-                                                FontSize="9" FontWeight="Bold"
-                                                Click="BtnSoundEffectPlayPause_Click"/>
-                                        <Button Grid.Column="2" Content="STOP" Height="28" Margin="0,0,4,0"
-                                                Style="{StaticResource KaraokeDangerButtonStyle}" FontSize="9"
-                                                Click="BtnSoundEffectStop_Click"/>
-                                        <Button Grid.Column="3" Content="+10" Height="28" Margin="0,0,4,0"
-                                                Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="9"
-                                                Click="BtnSoundEffectForward10_Click"/>
-                                        <Button x:Name="SoundEffectLoopButton" Grid.Column="4" Content="LOOP: OFF" Height="28"
-                                                Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="9" FontWeight="Bold"
-                                                Click="BtnSoundEffectLoop_Click"/>
-                                    </Grid>
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-                    </Border>
-                </Grid>
+                                            ValueChanged="SoundEffectVolumeSlider_ValueChanged"/>
+                                    <TextBlock x:Name="SoundEffectVolumeText" Grid.Column="2" Text="100%"
+                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                               FontSize="10.5" FontWeight="SemiBold" TextAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Style="{StaticResource TabularNumberTextStyle}"/>
+                                </Grid>
+                                <Grid Margin="0,7,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="1.35*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" Content="−10" Height="32" Margin="0,0,4,0"
+                                            Focusable="False"
+                                            Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="10"
+                                            Click="BtnSoundEffectBack10_Click"/>
+                                    <Button x:Name="SoundEffectPlayPauseButton" Grid.Column="1" Content="PLAY" Height="32"
+                                            Margin="0,0,4,0" Focusable="False"
+                                            Style="{StaticResource KaraokePrimaryButtonStyle}"
+                                            FontSize="10" FontWeight="Bold"
+                                            Click="BtnSoundEffectPlayPause_Click"/>
+                                    <Button Grid.Column="2" Content="STOP" Height="32" Margin="0,0,4,0"
+                                            Focusable="False"
+                                            Style="{StaticResource KaraokeDangerButtonStyle}" FontSize="10"
+                                            Click="BtnSoundEffectStop_Click"/>
+                                    <Button Grid.Column="3" Content="+10" Height="32" Margin="0,0,4,0"
+                                            Focusable="False"
+                                            Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="10"
+                                            Click="BtnSoundEffectForward10_Click"/>
+                                    <Button x:Name="SoundEffectLoopButton" Grid.Column="4" Content="LOOP: OFF" Height="32"
+                                            Focusable="False"
+                                            Style="{StaticResource KaraokeCompactButtonStyle}" FontSize="10" FontWeight="Bold"
+                                            Click="BtnSoundEffectLoop_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
             </Grid>
         </Grid>
 
         <!-- ══════════════ STATUS BAR ══════════════ -->
-        <Border Grid.Row="2" Background="{StaticResource BgDeepBrush}"
+        <Border Grid.Row="2" Background="{StaticResource BgBaseBrush}"
                 BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0">
             <Grid Margin="12,0">
                 <TextBlock Text="{Binding StatusMessage}"
                            Foreground="{StaticResource TextPrimaryBrush}"
-                           FontSize="12" VerticalAlignment="Center"
+                           FontSize="11.5" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"/>
                 <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center"
                            Foreground="{StaticResource TextSecondaryBrush}" FontSize="11"
+                           Style="{StaticResource TabularNumberTextStyle}"
                            Text="{Binding KaraokeStatusText}" TextTrimming="CharacterEllipsis"
                            MaxWidth="620"/>
             </Grid>
         </Border>
-
     </Grid>
-
 </Window>

@@ -26,6 +26,9 @@ public sealed class KaraokeSessionHub : IDisposable
     /// <summary>Raised whenever an authorized command is dispatched for a session (token, command, optional videoTitle).</summary>
     public event Action<string, string, string?>? PlaybackCommandDispatched;
 
+    /// <summary>Raised when an operator updates queue ordering mode (fifo | round_robin).</summary>
+    public event Action<string>? QueueModeChanged;
+
     public bool HasAuthenticatedPlayer(string? token)
     {
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
@@ -77,12 +80,106 @@ public sealed class KaraokeSessionHub : IDisposable
         bool GuestRestrictControls,
         int MaxQueuedPerGuest,
         bool ShowUpNextBanner,
-        string YouTubePlaybackMode);
+        string YouTubePlaybackMode,
+        string QueueMode = "fifo",
+        bool ShowStandbyQr = true);
 
     public Func<GuestPolicySnapshot>? GuestPolicyProvider { get; set; }
 
     public GuestPolicySnapshot GetCurrentGuestPolicy()
-        => GuestPolicyProvider?.Invoke() ?? new GuestPolicySnapshot(true, 3, true, "Fallback");
+        => GuestPolicyProvider?.Invoke() ?? new GuestPolicySnapshot(true, 3, true, "Embed", "fifo", true);
+
+    public static string NormalizeQueueMode(string? mode)
+        => string.Equals(mode?.Trim(), "round_robin", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(mode?.Trim(), "round-robin", StringComparison.OrdinalIgnoreCase)
+            ? "round_robin"
+            : "fifo";
+
+    private static string ResolveQueueGroupKey(JsonNode? item)
+    {
+        var raw = TryReadNonEmptyString(item, "addedBy")
+            ?? TryReadNonEmptyString(item, "tableName")
+            ?? TryReadNonEmptyString(item, "requestedBy")
+            ?? TryReadNonEmptyString(item, "deviceId")
+            ?? TryReadNonEmptyString(item, "requestedById")
+            ?? TryReadNonEmptyString(item, "guestId");
+        return raw is null ? "__anonymous__" : raw.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Orders waiting queue entries round-robin by singer/table/device while keeping active playing item(s) at the front.
+    /// </summary>
+    public static JsonArray ReorderQueueRoundRobin(JsonArray playlist, string? currentVideoId = null)
+    {
+        var playing = new List<JsonNode>();
+        var buckets = new List<Queue<JsonNode>>();
+        var bucketIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+        var cleanCurrentId = currentVideoId?.Trim();
+
+        foreach (var item in playlist)
+        {
+            if (item is null) continue;
+            var itemId = TryReadString(item, "id")?.Trim();
+            var isPlaying = TryReadBool(item, "isPlaying")
+                || (!string.IsNullOrEmpty(cleanCurrentId) && string.Equals(itemId, cleanCurrentId, StringComparison.Ordinal));
+            if (isPlaying)
+            {
+                playing.Add(item.DeepClone());
+                continue;
+            }
+
+            var key = ResolveQueueGroupKey(item);
+            if (!bucketIndex.TryGetValue(key, out var idx))
+            {
+                idx = buckets.Count;
+                bucketIndex[key] = idx;
+                buckets.Add(new Queue<JsonNode>());
+            }
+            buckets[idx].Enqueue(item.DeepClone());
+        }
+
+        var result = new JsonArray();
+        foreach (var p in playing)
+            result.Add(p);
+
+        bool addedAny;
+        do
+        {
+            addedAny = false;
+            foreach (var bucket in buckets)
+            {
+                if (bucket.Count > 0)
+                {
+                    result.Add(bucket.Dequeue());
+                    addedAny = true;
+                }
+            }
+        } while (addedAny);
+
+        return result;
+    }
+
+    private static JsonNode? BuildEffectiveState(JsonNode? rawState, string queueMode, bool showStandbyQr)
+    {
+        if (rawState is null) return null;
+        var cloned = rawState.DeepClone();
+        if (cloned is JsonObject obj)
+        {
+            obj["queueMode"] = queueMode;
+            obj["showStandbyQr"] = showStandbyQr;
+            if (string.Equals(queueMode, "round_robin", StringComparison.Ordinal) &&
+                obj.TryGetPropertyValue("playlist", out var plNode) &&
+                plNode is JsonArray plArr)
+            {
+                var currentId = TryReadString(obj["currentVideo"], "id")?.Trim();
+                obj["playlist"] = ReorderQueueRoundRobin(plArr, currentId);
+            }
+        }
+        return cloned;
+    }
+
+    private static string GetEffectiveQueueModeLocked(SessionEntry entry, GuestPolicySnapshot policy)
+        => entry.QueueMode ?? NormalizeQueueMode(policy.QueueMode);
 
     private sealed class WsPeer
     {
@@ -100,6 +197,8 @@ public sealed class KaraokeSessionHub : IDisposable
         public required string Token { get; init; }
         public string? RoomCode { get; set; }
         public string? Password { get; set; }
+        public string? QueueMode { get; set; }
+        public JsonNode? RawState { get; set; }
         public JsonNode? State { get; set; }
         public List<PendingCommand> Commands { get; } = new();
         public List<TaskCompletionSource<List<PendingCommand>>> Waiters { get; } = new();
@@ -245,17 +344,29 @@ public sealed class KaraokeSessionHub : IDisposable
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
             return (404, new { error = "Session not found" });
 
+        var policy = GetCurrentGuestPolicy();
+        string effectiveMode;
+        JsonNode? effectiveState;
         List<WsPeer> targets;
         lock (entry.SyncRoot)
         {
-            entry.State = state;
+            effectiveMode = GetEffectiveQueueModeLocked(entry, policy);
+            entry.RawState = state?.DeepClone();
+            entry.State = BuildEffectiveState(entry.RawState, effectiveMode, policy.ShowStandbyQr);
+            effectiveState = entry.State?.DeepClone();
             entry.LastActiveMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             targets = entry.Peers.Where(static p => p.Socket.State == WebSocketState.Open).ToList();
         }
 
         if (targets.Count > 0)
         {
-            var msg = JsonSerializer.SerializeToUtf8Bytes(new { type = "state_sync", state }, JsonOptions);
+            var msg = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "state_sync",
+                state = effectiveState,
+                queueMode = effectiveMode,
+                showStandbyQr = policy.ShowStandbyQr
+            }, JsonOptions);
             await BroadcastBytesAsync(targets, msg);
         }
 
@@ -268,18 +379,28 @@ public sealed class KaraokeSessionHub : IDisposable
             return (404, new { status = "error", connected = false, message = "Session not found" });
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var policy = GetCurrentGuestPolicy();
         lock (entry.SyncRoot)
         {
             entry.LastActiveMs = now;
             entry.RemoteLastActiveMs = now;
+            var effectiveMode = GetEffectiveQueueModeLocked(entry, policy);
             return (200, new
             {
                 status = "ok",
                 connected = true,
                 requiresPassword = !string.IsNullOrWhiteSpace(entry.Password),
-                state = entry.State ?? new JsonObject()
+                queueMode = effectiveMode,
+                showStandbyQr = policy.ShowStandbyQr,
+                state = entry.State?.DeepClone() ?? new JsonObject()
             });
         }
+    }
+
+    private static string? TryReadNonEmptyString(JsonNode? node, string propertyName)
+    {
+        var value = TryReadString(node, propertyName)?.Trim();
+        return string.IsNullOrEmpty(value) ? null : value;
     }
 
     private static string? TryReadString(JsonNode? node, string propertyName)
@@ -314,10 +435,17 @@ public sealed class KaraokeSessionHub : IDisposable
         JsonNode? data,
         GuestPolicySnapshot policy)
     {
+        var cmd = (command ?? string.Empty).Trim();
+        if (cmd.Equals("setQueueMode", StringComparison.OrdinalIgnoreCase))
+        {
+            return isLocalOperator
+                ? null
+                : (403, policy.GuestRestrictControls ? "guest_restricted" : "operator_only",
+                    "Chỉ máy chủ điều khiển mới được đổi chế độ hàng chờ");
+        }
+
         if (isLocalOperator || !policy.GuestRestrictControls)
             return null;
-
-        var cmd = (command ?? string.Empty).Trim();
         if (cmd.Equals("addToSelected", StringComparison.OrdinalIgnoreCase))
         {
             if (policy.MaxQueuedPerGuest > 0)
@@ -381,11 +509,19 @@ public sealed class KaraokeSessionHub : IDisposable
     public async Task BroadcastGuestPolicyAsync()
     {
         var policy = GetCurrentGuestPolicy();
+        var effectiveMode = NormalizeQueueMode(policy.QueueMode);
         foreach (var entry in _sessions.Values)
         {
             List<WsPeer> peers;
+            JsonNode? refreshedState = null;
             lock (entry.SyncRoot)
             {
+                entry.QueueMode = effectiveMode;
+                if (entry.RawState is not null)
+                {
+                    entry.State = BuildEffectiveState(entry.RawState, effectiveMode, policy.ShowStandbyQr);
+                    refreshedState = entry.State?.DeepClone();
+                }
                 peers = entry.Peers.Where(static p => p.Socket.State == WebSocketState.Open).ToList();
             }
             foreach (var peer in peers)
@@ -397,10 +533,87 @@ public sealed class KaraokeSessionHub : IDisposable
                     guestRestrictControls = policy.GuestRestrictControls,
                     maxQueuedPerGuest = policy.MaxQueuedPerGuest,
                     showUpNextBanner = policy.ShowUpNextBanner,
-                    youtubePlaybackMode = policy.YouTubePlaybackMode
+                    youtubePlaybackMode = policy.YouTubePlaybackMode,
+                    queueMode = effectiveMode,
+                    showStandbyQr = policy.ShowStandbyQr
                 }, JsonOptions);
                 await SendTextSafeAsync(peer.Socket, peer, payload);
             }
+            if (refreshedState is not null && peers.Count > 0)
+            {
+                var statePayload = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    type = "state_sync",
+                    state = refreshedState,
+                    queueMode = effectiveMode,
+                    showStandbyQr = policy.ShowStandbyQr
+                }, JsonOptions);
+                await BroadcastBytesAsync(peers, statePayload);
+            }
+        }
+    }
+
+    private string? ApplyQueueModeCommandLocked(
+        SessionEntry entry,
+        string? command,
+        JsonNode? data,
+        GuestPolicySnapshot policy,
+        out JsonNode? updatedStateForSync,
+        out List<WsPeer> allPeers)
+    {
+        updatedStateForSync = null;
+        allPeers = new List<WsPeer>();
+        if (!string.Equals(command?.Trim(), "setQueueMode", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var requestedMode = TryReadString(data, "queueMode")
+            ?? TryReadString(data, "mode")
+            ?? TryReadString(data, "value");
+        var normalized = NormalizeQueueMode(requestedMode);
+        entry.QueueMode = normalized;
+        if (entry.RawState is not null)
+        {
+            entry.State = BuildEffectiveState(entry.RawState, normalized, policy.ShowStandbyQr);
+            updatedStateForSync = entry.State?.DeepClone();
+        }
+        allPeers = entry.Peers.Where(static p => p.Socket.State == WebSocketState.Open).ToList();
+        return normalized;
+    }
+
+    private async Task BroadcastQueueModeUpdateAsync(
+        string queueMode,
+        GuestPolicySnapshot policy,
+        JsonNode? updatedStateForSync,
+        List<WsPeer> allPeers)
+    {
+        try { QueueModeChanged?.Invoke(queueMode); } catch { /* ignore subscriber errors */ }
+
+        foreach (var peer in allPeers)
+        {
+            var policyPayload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "guest_policy_updated",
+                isOperator = peer.IsLocalOperator,
+                guestRestrictControls = policy.GuestRestrictControls,
+                maxQueuedPerGuest = policy.MaxQueuedPerGuest,
+                showUpNextBanner = policy.ShowUpNextBanner,
+                youtubePlaybackMode = policy.YouTubePlaybackMode,
+                queueMode,
+                showStandbyQr = policy.ShowStandbyQr
+            }, JsonOptions);
+            await SendTextSafeAsync(peer.Socket, peer, policyPayload);
+        }
+
+        if (updatedStateForSync is not null && allPeers.Count > 0)
+        {
+            var statePayload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "state_sync",
+                state = updatedStateForSync,
+                queueMode,
+                showStandbyQr = policy.ShowStandbyQr
+            }, JsonOptions);
+            await BroadcastBytesAsync(allPeers, statePayload);
         }
     }
 
@@ -420,6 +633,9 @@ public sealed class KaraokeSessionHub : IDisposable
         List<WsPeer> wsTargets;
         List<TaskCompletionSource<List<PendingCommand>>> waitersToWake = new();
         List<PendingCommand> waiterPayload = new();
+        string? updatedQueueMode;
+        JsonNode? updatedStateForSync;
+        List<WsPeer> queuePolicyPeers;
 
         lock (entry.SyncRoot)
         {
@@ -436,6 +652,9 @@ public sealed class KaraokeSessionHub : IDisposable
 
             if (ValidateGuestCommandLocked(entry, isLocalOperator, command, data, policy) is { } guestViolation)
                 return (guestViolation.StatusCode, new { error = guestViolation.ErrorCode, message = guestViolation.Message });
+
+            updatedQueueMode = ApplyQueueModeCommandLocked(
+                entry, command, data, policy, out updatedStateForSync, out queuePolicyPeers);
 
             cmd = new PendingCommand
             {
@@ -481,9 +700,14 @@ public sealed class KaraokeSessionHub : IDisposable
         foreach (var waiter in waitersToWake)
             waiter.TrySetResult(waiterPayload);
 
+        if (updatedQueueMode is not null)
+            await BroadcastQueueModeUpdateAsync(updatedQueueMode, policy, updatedStateForSync, queuePolicyPeers);
+
         NotifyPlaybackCommandDispatched(entry.Token, cmd.Command, cmd.Data);
 
-        return (200, new { status = "ok", commandId = cmd.Id });
+        return updatedQueueMode is not null
+            ? (200, new { status = "ok", commandId = cmd.Id, queueMode = updatedQueueMode })
+            : (200, new { status = "ok", commandId = cmd.Id });
     }
 
     public async Task<(int StatusCode, object Payload)> PollCommandsAsync(string? token, CancellationToken ct)
@@ -570,13 +794,50 @@ public sealed class KaraokeSessionHub : IDisposable
                 }
                 if (msg is null) continue;
 
-                var type = TryReadString(msg, "type") ?? string.Empty;
+                var rawType = TryReadString(msg, "type")?.Trim() ?? string.Empty;
+                var type = rawType;
+                var body = msg;
+                if (string.Equals(rawType, "scp", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v2Action = TryReadString(msg, "action")?.Trim() ?? string.Empty;
+                    var v2PayloadObj = msg["payload"] as JsonObject;
+                    if (v2Action.Equals("join", StringComparison.OrdinalIgnoreCase) ||
+                        v2Action.Equals("auth", StringComparison.OrdinalIgnoreCase) ||
+                        v2Action.Equals("state_sync", StringComparison.OrdinalIgnoreCase) ||
+                        v2Action.Equals("ping", StringComparison.OrdinalIgnoreCase))
+                    {
+                        type = v2Action.ToLowerInvariant();
+                        if (v2PayloadObj is not null)
+                            body = v2PayloadObj;
+                    }
+                    else if (v2Action.Equals("command", StringComparison.OrdinalIgnoreCase))
+                    {
+                        type = "command";
+                        body = new JsonObject
+                        {
+                            ["command"] = TryReadString(v2PayloadObj, "command") ?? TryReadString(msg, "command"),
+                            ["data"] = (v2PayloadObj?["data"] ?? msg["data"] ?? v2PayloadObj)?.DeepClone(),
+                            ["password"] = TryReadString(v2PayloadObj, "password") ?? TryReadString(v2PayloadObj, "pwd") ?? TryReadString(msg, "password") ?? TryReadString(msg, "pwd")
+                        };
+                    }
+                    else if (!string.IsNullOrWhiteSpace(v2Action))
+                    {
+                        type = "command";
+                        body = new JsonObject
+                        {
+                            ["command"] = v2Action,
+                            ["data"] = (v2PayloadObj?["data"] ?? v2PayloadObj ?? msg["data"])?.DeepClone(),
+                            ["password"] = TryReadString(v2PayloadObj, "password") ?? TryReadString(v2PayloadObj, "pwd") ?? TryReadString(msg, "password") ?? TryReadString(msg, "pwd")
+                        };
+                    }
+                }
+
                 switch (type)
                 {
                     case "join":
                     {
-                        var token = TryReadString(msg, "token")?.Trim();
-                        var role = TryReadString(msg, "role")?.Trim();
+                        var token = (TryReadString(body, "token") ?? TryReadString(msg, "token"))?.Trim();
+                        var role = (TryReadString(body, "role") ?? TryReadString(msg, "role"))?.Trim();
                         if (string.IsNullOrEmpty(role)) role = "remote";
 
                         if (string.IsNullOrEmpty(token))
@@ -589,7 +850,7 @@ public sealed class KaraokeSessionHub : IDisposable
                             continue;
                         }
 
-                        var joinPwd = (TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
+                        var joinPwd = (TryReadString(body, "password") ?? TryReadString(body, "pwd") ?? TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
 
                         // Detach previous session peer if re-joining cleanly on same socket
                         if (joinedSession is not null && selfPeer is not null)
@@ -597,12 +858,14 @@ public sealed class KaraokeSessionHub : IDisposable
 
                         var entry = _sessions.GetOrAdd(token, static t => new SessionEntry { Token = t });
                         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        var joinPolicy = GetCurrentGuestPolicy();
                         bool authenticated;
                         string? authPwd;
                         bool requiresPwd;
                         bool hasPlayer;
                         bool hasRemote;
                         int clientCount;
+                        string effectiveQueueMode;
                         JsonNode? initialState = null;
                         List<WsPeer> otherPeers;
                         List<PendingCommand>? pendingPlayerCommands = null;
@@ -641,10 +904,11 @@ public sealed class KaraokeSessionHub : IDisposable
                                 entry.RemoteLastActiveMs = now;
 
                             joinedSession = entry;
+                            effectiveQueueMode = GetEffectiveQueueModeLocked(entry, joinPolicy);
                             (hasPlayer, hasRemote, clientCount) = GetPeerCountsLocked(entry);
                             otherPeers = entry.Peers.Where(p => !ReferenceEquals(p, selfPeer) && p.Socket.State == WebSocketState.Open).ToList();
                             if (selfPeer.Role == "remote")
-                                initialState = entry.State;
+                                initialState = entry.State?.DeepClone();
                             else if (selfPeer.Role == "player" && authenticated && entry.Commands.Count > 0)
                             {
                                 pendingPlayerCommands = new List<PendingCommand>(entry.Commands);
@@ -655,7 +919,6 @@ public sealed class KaraokeSessionHub : IDisposable
                         if (selfPeer.Role == "remote")
                             NotifyRemoteClientsChanged(token);
 
-                        var joinPolicy = GetCurrentGuestPolicy();
                         var joinedPayload = JsonSerializer.SerializeToUtf8Bytes(new
                         {
                             type = "joined",
@@ -670,7 +933,9 @@ public sealed class KaraokeSessionHub : IDisposable
                             guestRestrictControls = joinPolicy.GuestRestrictControls,
                             maxQueuedPerGuest = joinPolicy.MaxQueuedPerGuest,
                             showUpNextBanner = joinPolicy.ShowUpNextBanner,
-                            youtubePlaybackMode = joinPolicy.YouTubePlaybackMode
+                            youtubePlaybackMode = joinPolicy.YouTubePlaybackMode,
+                            queueMode = effectiveQueueMode,
+                            showStandbyQr = joinPolicy.ShowStandbyQr
                         }, JsonOptions);
                         await SendTextSafeAsync(ws, selfPeer, joinedPayload);
 
@@ -708,7 +973,9 @@ public sealed class KaraokeSessionHub : IDisposable
                             var stateSyncPayload = JsonSerializer.SerializeToUtf8Bytes(new
                             {
                                 type = "state_sync",
-                                state = initialState
+                                state = initialState,
+                                queueMode = effectiveQueueMode,
+                                showStandbyQr = joinPolicy.ShowStandbyQr
                             }, JsonOptions);
                             await SendTextSafeAsync(ws, selfPeer, stateSyncPayload);
                         }
@@ -718,7 +985,7 @@ public sealed class KaraokeSessionHub : IDisposable
                     case "auth":
                     {
                         if (selfPeer is null || joinedSession is null) continue;
-                        var authPwd = (TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
+                        var authPwd = (TryReadString(body, "password") ?? TryReadString(body, "pwd") ?? TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
                         bool ok;
                         List<PendingCommand>? pendingAfterAuth = null;
                         lock (joinedSession.SyncRoot)
@@ -761,6 +1028,8 @@ public sealed class KaraokeSessionHub : IDisposable
                     {
                         if (joinedSession is null || selfPeer is null) continue;
                         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        var cmdName = TryReadString(body, "command") ?? string.Empty;
+                        var cmdData = body["data"];
                         PendingCommand cmd;
                         List<WsPeer> otherPeers;
                         List<TaskCompletionSource<List<PendingCommand>>> waitersToWake = new();
@@ -768,15 +1037,18 @@ public sealed class KaraokeSessionHub : IDisposable
                         bool unauthorized = false;
                         (int StatusCode, string ErrorCode, string Message)? guestViolation = null;
                         var cmdPolicy = GetCurrentGuestPolicy();
+                        string? updatedQueueMode = null;
+                        JsonNode? updatedStateForSync = null;
+                        List<WsPeer> queuePolicyPeers = new();
 
                         lock (joinedSession.SyncRoot)
                         {
                             var requiredPwd = joinedSession.Password?.Trim() ?? string.Empty;
                             if (requiredPwd.Length > 0 && !IsPeerAuthorizedLocked(joinedSession, selfPeer))
                             {
-                                var cmdPwd = (TryReadString(msg, "password")
-                                    ?? TryReadString(msg["data"], "password")
-                                    ?? TryReadString(msg["data"], "pwd"))?.Trim() ?? string.Empty;
+                                var cmdPwd = (TryReadString(body, "password")
+                                    ?? TryReadString(cmdData, "password")
+                                    ?? TryReadString(cmdData, "pwd"))?.Trim() ?? string.Empty;
                                 if (string.Equals(cmdPwd, requiredPwd, StringComparison.Ordinal))
                                 {
                                     selfPeer.Authenticated = true;
@@ -795,8 +1067,8 @@ public sealed class KaraokeSessionHub : IDisposable
                                 guestViolation = ValidateGuestCommandLocked(
                                     joinedSession,
                                     selfPeer.IsLocalOperator,
-                                    TryReadString(msg, "command"),
-                                    msg["data"],
+                                    cmdName,
+                                    cmdData,
                                     cmdPolicy);
                             }
 
@@ -807,11 +1079,14 @@ public sealed class KaraokeSessionHub : IDisposable
                             }
                             else
                             {
+                                updatedQueueMode = ApplyQueueModeCommandLocked(
+                                    joinedSession, cmdName, cmdData, cmdPolicy, out updatedStateForSync, out queuePolicyPeers);
+
                                 cmd = new PendingCommand
                                 {
                                     Id = now + Random.Shared.NextDouble(),
-                                    Command = TryReadString(msg, "command") ?? string.Empty,
-                                    Data = msg["data"],
+                                    Command = cmdName,
+                                    Data = cmdData,
                                     Timestamp = now
                                 };
                                 joinedSession.LastActiveMs = now;
@@ -876,6 +1151,9 @@ public sealed class KaraokeSessionHub : IDisposable
                         foreach (var waiter in waitersToWake)
                             waiter.TrySetResult(waiterPayload);
 
+                        if (updatedQueueMode is not null)
+                            await BroadcastQueueModeUpdateAsync(updatedQueueMode, cmdPolicy, updatedStateForSync, queuePolicyPeers);
+
                         NotifyPlaybackCommandDispatched(joinedSession.Token, cmd.Command, cmd.Data);
 
                         await SendTextSafeAsync(ws, selfPeer, JsonSerializer.SerializeToUtf8Bytes(new
@@ -890,7 +1168,12 @@ public sealed class KaraokeSessionHub : IDisposable
                     {
                         if (joinedSession is null || selfPeer is null) continue;
                         if (selfPeer.Role != "player") continue;
-                        var stateNode = msg["state"];
+                        var stateNode = body["state"]
+                            ?? (string.Equals(rawType, "scp", StringComparison.OrdinalIgnoreCase) && !ReferenceEquals(body, msg) ? body : null)
+                            ?? msg["state"];
+                        var syncPolicy = GetCurrentGuestPolicy();
+                        string effectiveQueueMode = "fifo";
+                        JsonNode? effectiveState = null;
                         List<WsPeer> otherPeers;
                         bool allowed;
                         lock (joinedSession.SyncRoot)
@@ -898,7 +1181,10 @@ public sealed class KaraokeSessionHub : IDisposable
                             allowed = IsPeerAuthorizedLocked(joinedSession, selfPeer);
                             if (allowed)
                             {
-                                joinedSession.State = stateNode;
+                                effectiveQueueMode = GetEffectiveQueueModeLocked(joinedSession, syncPolicy);
+                                joinedSession.RawState = stateNode?.DeepClone();
+                                joinedSession.State = BuildEffectiveState(joinedSession.RawState, effectiveQueueMode, syncPolicy.ShowStandbyQr);
+                                effectiveState = joinedSession.State?.DeepClone();
                                 joinedSession.LastActiveMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                                 otherPeers = joinedSession.Peers
                                     .Where(p => !ReferenceEquals(p, selfPeer) && p.Socket.State == WebSocketState.Open)
@@ -926,7 +1212,9 @@ public sealed class KaraokeSessionHub : IDisposable
                             var syncPayload = JsonSerializer.SerializeToUtf8Bytes(new
                             {
                                 type = "state_sync",
-                                state = stateNode
+                                state = effectiveState,
+                                queueMode = effectiveQueueMode,
+                                showStandbyQr = syncPolicy.ShowStandbyQr
                             }, JsonOptions);
                             await BroadcastBytesAsync(otherPeers, syncPayload);
                         }

@@ -7,6 +7,7 @@ using ShowCuePlayer.Services;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 
 namespace ShowCuePlayer.Tests;
@@ -1189,25 +1190,32 @@ public sealed class RuntimeIntegrationTests
     }
 
     [TestMethod]
-    public void AppSettings_WatchModeGuestModeAndBanner_DefaultsAndValidation()
+    public void AppSettings_GuestModeBannerQueueModeAndPreview_DefaultsAndValidation()
     {
         var settings = new ShowCuePlayer.Models.AppSettings();
         Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.IsTrue(settings.ShowUpNextBannerOnTv);
         Assert.IsTrue(settings.GuestModeRestrictControls);
         Assert.AreEqual(3, settings.GuestMaxQueuedSongs);
+        Assert.AreEqual("fifo", settings.QueueMode);
+        Assert.IsTrue(settings.ShowStandbyQr);
+        Assert.IsFalse(settings.UseCapturePreviewFallback);
 
         settings.YouTubePlaybackMode = "invalid-mode";
         settings.GuestMaxQueuedSongs = -5;
+        settings.QueueMode = "invalid-queue";
         settings.Validate();
         Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.AreEqual(0, settings.GuestMaxQueuedSongs);
+        Assert.AreEqual("fifo", settings.QueueMode);
 
         settings.YouTubePlaybackMode = "watch";
         settings.GuestMaxQueuedSongs = 99;
+        settings.QueueMode = "ROUND_ROBIN";
         settings.Validate();
         Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.AreEqual(20, settings.GuestMaxQueuedSongs);
+        Assert.AreEqual("round_robin", settings.QueueMode);
     }
 
     [TestMethod]
@@ -1481,7 +1489,7 @@ public sealed class RuntimeIntegrationTests
     }
 
     [TestMethod]
-    public async Task SettingsViewModel_DefaultsYouTubeModeToFallback_AndExposesExtensionIdleState()
+    public async Task SettingsViewModel_DefaultsAndSavesPhase1Settings_AndExposesHealthIndicators()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"scp-svm-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -1497,17 +1505,32 @@ public sealed class RuntimeIntegrationTests
         {
             await stSvc.LoadAsync();
             var vm = new ShowCuePlayer.ViewModels.SettingsViewModel(stSvc, audio);
-            Assert.AreEqual("Embed", vm.YouTubePlaybackMode);
+            Assert.AreEqual("fifo", vm.QueueMode);
+            Assert.IsTrue(vm.ShowStandbyQr);
+            Assert.IsFalse(vm.UseCapturePreviewFallback);
+            Assert.AreEqual(5, vm.HealthCheckIndicators.Count);
+            CollectionAssert.AreEqual(
+                new[] { "local_server", "ws_player", "remote_clients", "ubo_lite", "output_display" },
+                vm.HealthCheckIndicators.Select(i => i.Key).ToArray());
             Assert.IsTrue(vm.IsExtensionIdle);
             vm.IsExtensionBusy = true;
             Assert.IsFalse(vm.IsExtensionIdle);
             vm.IsExtensionBusy = false;
             Assert.IsTrue(vm.IsExtensionIdle);
 
+            vm.QueueMode = "round_robin";
+            vm.ShowStandbyQr = false;
+            vm.UseCapturePreviewFallback = true;
             await vm.SaveCommand.ExecuteAsync(null);
+            Assert.AreEqual("round_robin", stSvc.Current.QueueMode);
+            Assert.IsFalse(stSvc.Current.ShowStandbyQr);
+            Assert.IsTrue(stSvc.Current.UseCapturePreviewFallback);
             Assert.AreEqual("Embed", stSvc.Current.YouTubePlaybackMode);
-            StringAssert.Contains(ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs, "--force-color-profile=srgb");
-            Assert.IsFalse(ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs.Contains("--enable-zero-copy", StringComparison.OrdinalIgnoreCase));
+
+            var reloaded = await repo.LoadAsync();
+            Assert.AreEqual("round_robin", reloaded.QueueMode);
+            Assert.IsFalse(reloaded.ShowStandbyQr);
+            Assert.IsTrue(reloaded.UseCapturePreviewFallback);
         }
         finally
         {
@@ -1517,21 +1540,221 @@ public sealed class RuntimeIntegrationTests
     }
 
     [TestMethod]
-    public void VideoWindow_PauseKaraokeMedia_DoesNotEchoStopOrPauseWebMessageToAvoidFeedbackLoop()
+    public void WebView2Performance_BrowserArgs_ContainsDirectCompositionAndColorProfileFixes()
     {
-        string? sourcePath = null;
+        var args = ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs;
+        StringAssert.Contains(args, "--disable-direct-composition ");
+        StringAssert.Contains(args, "--disable-direct-composition-video-overlays");
+        StringAssert.Contains(args, "--force-color-profile=srgb");
+        StringAssert.Contains(args, "--enable-gpu-rasterization");
+        StringAssert.Contains(args, "EdgeVideoSuperResolution");
+        Assert.IsFalse(args.Contains("--enable-zero-copy", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public void VideoWindow_WatchModeDeadCodeRemoved_AndDualBridgeV2Compatible()
+    {
+        var demoRoot = FindDemoRootDirectory();
+        var xaml = File.ReadAllText(Path.Combine(demoRoot, "Views", "VideoWindow.xaml"));
+        var cs = File.ReadAllText(Path.Combine(demoRoot, "Views", "VideoWindow.xaml.cs"));
+
+        Assert.IsFalse(xaml.Contains("YouTubeWatchWebView", StringComparison.Ordinal));
+        Assert.IsTrue(xaml.Contains("KaraokeWebView", StringComparison.Ordinal));
+        Assert.IsTrue(xaml.Contains("WebViewInteractionBlocker", StringComparison.Ordinal));
+
+        foreach (var deadWatchSymbol in new[]
+        {
+            "YouTubeWatchWebView",
+            "PrewarmYouTubeWatchAsync",
+            "StartYouTubeWatchAsync",
+            "StopYouTubeWatch",
+            "ApplyBannerToWatchWebViewAsync",
+            "OnWatchWebMessageReceived",
+            "_isWatchFallbackActive"
+        })
+        {
+            Assert.IsFalse(cs.Contains(deadWatchSymbol, StringComparison.Ordinal),
+                $"Watch-mode dead code '{deadWatchSymbol}' should be removed from VideoWindow.xaml.cs.");
+        }
+
+        // Verify legacy bridge message
+        var legacy = ShowCuePlayer.Views.VideoWindow.ParseKaraokeBridgeMessage(
+            "{\"type\":\"karaoke\",\"action\":\"playing\",\"title\":\"Legacy Song\",\"position\":12.5,\"duration\":180}");
+        Assert.AreEqual("karaoke", legacy.Type);
+        Assert.AreEqual("playing", legacy.Action);
+        Assert.AreEqual("Legacy Song", legacy.Title);
+        Assert.AreEqual(12.5, legacy.Position);
+        Assert.AreEqual(180.0, legacy.Duration);
+
+        // Verify versioned v2 bridge envelope
+        var v2 = ShowCuePlayer.Views.VideoWindow.ParseKaraokeBridgeMessage(
+            "{\"type\":\"scp\",\"v\":2,\"action\":\"playing\",\"payload\":{\"title\":\"Bridge V2 Song\",\"position\":45.25,\"duration\":210}}");
+        Assert.AreEqual("scp", v2.Type);
+        Assert.AreEqual(2, v2.Version);
+        Assert.AreEqual("playing", v2.Action);
+        Assert.AreEqual("Bridge V2 Song", v2.Title);
+        Assert.AreEqual(45.25, v2.Position);
+        Assert.AreEqual(210.0, v2.Duration);
+
+        // Verify double-encoded v2 progress
+        var v2Progress = ShowCuePlayer.Views.VideoWindow.ParseKaraokeBridgeMessage(
+            "\"{\\\"type\\\":\\\"scp\\\",\\\"v\\\":2,\\\"action\\\":\\\"progress\\\",\\\"payload\\\":{\\\"currentTime\\\":33,\\\"duration\\\":200}}\"");
+        Assert.AreEqual("progress", v2Progress.Action);
+        Assert.AreEqual(33.0, v2Progress.Position);
+        Assert.AreEqual(200.0, v2Progress.Duration);
+
+        Assert.AreEqual("esc", ShowCuePlayer.Views.VideoWindow.ParseKaraokeBridgeMessage("ESC").Action);
+        Assert.AreEqual("toggleWindowFullscreen", ShowCuePlayer.Views.VideoWindow.ParseKaraokeBridgeMessage("TOGGLE_FULLSCREEN").Action);
+    }
+
+    [TestMethod]
+    public async Task KaraokeSessionHub_QueueModeFifoVsRoundRobin_AndVersionedBridgeV2()
+    {
+        // 1. Direct round-robin unit ordering fairness test (addedBy / tableName / deviceId)
+        var rawPlaylist = System.Text.Json.Nodes.JsonNode.Parse("""
+            [
+              { "id": "now", "title": "Now Playing", "isPlaying": true, "addedBy": "Alice" },
+              { "id": "a1", "title": "A1", "isPlaying": false, "addedBy": "Alice" },
+              { "id": "a2", "title": "A2", "isPlaying": false, "addedBy": "Alice" },
+              { "id": "a3", "title": "A3", "isPlaying": false, "addedBy": "Alice" },
+              { "id": "b1", "title": "B1", "isPlaying": false, "tableName": "Ban 2" },
+              { "id": "b2", "title": "B2", "isPlaying": false, "tableName": "Ban 2" },
+              { "id": "c1", "title": "C1", "isPlaying": false, "deviceId": "dev-3" }
+            ]
+            """)!.AsArray();
+
+        var rr = KaraokeSessionHub.ReorderQueueRoundRobin(rawPlaylist, "now");
+        var rrIds = Enumerable.Range(0, rr.Count).Select(i => rr[i]!["id"]!.GetValue<string>()).ToArray();
+        CollectionAssert.AreEqual(new[] { "now", "a1", "b1", "c1", "a2", "b2", "a3" }, rrIds);
+
+        // 2. End-to-end WebSocket + v2 bridge + operator setQueueMode integration test
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-qmode-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+        var dbPath = Path.Combine(tempRoot, "qmode.db");
+        var db = DatabaseService.CreateForPath(NullLogger<DatabaseService>.Instance, dbPath);
+        await db.InitializeAsync();
+        var repo = new ShowCuePlayer.Database.Repositories.SettingsRepository(
+            db, NullLogger<ShowCuePlayer.Database.Repositories.SettingsRepository>.Instance);
+        using var settingsService = new SettingsService(repo);
+        await settingsService.LoadAsync();
+        settingsService.Current.QueueMode = "fifo";
+        settingsService.Current.ShowStandbyQr = true;
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath, settingsService);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            server.EnsureSessionRegistered("QMODE1", null);
+
+            using var http = new System.Net.Http.HttpClient { BaseAddress = new Uri(server.LocalBaseUrl) };
+            using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(12));
+
+            using (var idleCfg = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/api/stage/idle-config", cts.Token)))
+            {
+                Assert.AreEqual("fifo", idleCfg.RootElement.GetProperty("queueMode").GetString());
+                Assert.IsTrue(idleCfg.RootElement.GetProperty("showStandbyQr").GetBoolean());
+            }
+
+            using var playerWs = new System.Net.WebSockets.ClientWebSocket();
+            using var hostWs = new System.Net.WebSockets.ClientWebSocket();
+            using var guestWs = new System.Net.WebSockets.ClientWebSocket();
+
+            await playerWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            // Join via versioned bridge v2 envelope
+            await SendWsJsonAsync(playerWs, "{\"type\":\"scp\",\"v\":2,\"action\":\"join\",\"payload\":{\"token\":\"QMODE1\",\"role\":\"player\"}}", cts.Token);
+            using (var pJoined = await ReceiveWsJsonUntilTypeAsync(playerWs, "joined", cts.Token))
+            {
+                Assert.AreEqual("fifo", pJoined.RootElement.GetProperty("queueMode").GetString());
+                Assert.IsTrue(pJoined.RootElement.GetProperty("showStandbyQr").GetBoolean());
+            }
+
+            await hostWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws"), cts.Token);
+            await SendWsJsonAsync(hostWs, "{\"type\":\"join\",\"token\":\"QMODE1\",\"role\":\"remote\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(hostWs, "joined", cts.Token)) { }
+
+            await guestWs.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/ws?guest=1"), cts.Token);
+            await SendWsJsonAsync(guestWs, "{\"type\":\"join\",\"token\":\"QMODE1\",\"role\":\"remote\"}", cts.Token);
+            using (await ReceiveWsJsonUntilTypeAsync(guestWs, "joined", cts.Token)) { }
+
+            // Push playlist via v2 state_sync under FIFO mode
+            await SendWsJsonAsync(playerWs, """
+                {"type":"scp","v":2,"action":"state_sync","payload":{"state":{"currentVideo":{"id":"now","title":"Now"},"playlist":[{"id":"now","isPlaying":true,"addedBy":"A"},{"id":"a1","isPlaying":false,"addedBy":"A"},{"id":"a2","isPlaying":false,"addedBy":"A"},{"id":"b1","isPlaying":false,"tableName":"B"},{"id":"b2","isPlaying":false,"tableName":"B"},{"id":"c1","isPlaying":false,"deviceId":"C"}]}}}
+                """, cts.Token);
+
+            using (var fifoSync = await ReceiveWsJsonUntilTypeAsync(hostWs, "state_sync", cts.Token))
+            {
+                Assert.AreEqual("fifo", fifoSync.RootElement.GetProperty("queueMode").GetString());
+                Assert.IsTrue(fifoSync.RootElement.GetProperty("showStandbyQr").GetBoolean());
+                var ids = fifoSync.RootElement.GetProperty("state").GetProperty("playlist")
+                    .EnumerateArray().Select(e => e.GetProperty("id").GetString()).ToArray();
+                CollectionAssert.AreEqual(new[] { "now", "a1", "a2", "b1", "b2", "c1" }, ids);
+            }
+
+            // Guest must NOT be able to switch queueMode
+            await SendWsJsonAsync(guestWs, "{\"type\":\"scp\",\"v\":2,\"action\":\"setQueueMode\",\"payload\":{\"queueMode\":\"round_robin\"}}", cts.Token);
+            using (var guestErr = await ReceiveWsJsonUntilTypeAsync(guestWs, "error", cts.Token))
+            {
+                Assert.AreEqual("guest_restricted", guestErr.RootElement.GetProperty("error").GetString());
+            }
+
+            // Operator switches queueMode to round_robin via v2 bridge
+            await SendWsJsonAsync(hostWs, "{\"type\":\"scp\",\"v\":2,\"action\":\"setQueueMode\",\"payload\":{\"queueMode\":\"round_robin\"}}", cts.Token);
+            using (var policyMsg = await ReceiveWsJsonUntilTypeAsync(hostWs, "guest_policy_updated", cts.Token))
+            {
+                Assert.AreEqual("round_robin", policyMsg.RootElement.GetProperty("queueMode").GetString());
+                Assert.IsTrue(policyMsg.RootElement.GetProperty("showStandbyQr").GetBoolean());
+            }
+            using (var rrSync = await ReceiveWsJsonUntilTypeAsync(hostWs, "state_sync", cts.Token))
+            {
+                Assert.AreEqual("round_robin", rrSync.RootElement.GetProperty("queueMode").GetString());
+                var ids = rrSync.RootElement.GetProperty("state").GetProperty("playlist")
+                    .EnumerateArray().Select(e => e.GetProperty("id").GetString()).ToArray();
+                CollectionAssert.AreEqual(new[] { "now", "a1", "b1", "c1", "a2", "b2" }, ids);
+            }
+            Assert.AreEqual("round_robin", settingsService.Current.QueueMode);
+
+            // Operator switches back to fifo -> restores original FIFO queue order
+            await SendWsJsonAsync(hostWs, "{\"type\":\"command\",\"command\":\"setQueueMode\",\"data\":{\"queueMode\":\"fifo\"}}", cts.Token);
+            using (var restoredSync = await ReceiveWsJsonUntilTypeAsync(hostWs, "state_sync", cts.Token))
+            {
+                Assert.AreEqual("fifo", restoredSync.RootElement.GetProperty("queueMode").GetString());
+                var ids = restoredSync.RootElement.GetProperty("state").GetProperty("playlist")
+                    .EnumerateArray().Select(e => e.GetProperty("id").GetString()).ToArray();
+                CollectionAssert.AreEqual(new[] { "now", "a1", "a2", "b1", "b2", "c1" }, ids);
+            }
+
+            await server.DisposeAsync();
+        }
+        finally
+        {
+            await server.DisposeAsync();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+    }
+
+    private static string FindDemoRootDirectory()
+    {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "Views", "VideoWindow.xaml.cs");
-            if (File.Exists(candidate))
-            {
-                sourcePath = candidate;
-                break;
-            }
+            if (File.Exists(Path.Combine(dir.FullName, "Views", "VideoWindow.xaml.cs")))
+                return dir.FullName;
             dir = dir.Parent;
         }
-        Assert.IsNotNull(sourcePath, $"Expected Views/VideoWindow.xaml.cs above {AppContext.BaseDirectory}");
+        throw new DirectoryNotFoundException($"Could not locate demo root above {AppContext.BaseDirectory}");
+    }
+
+    [TestMethod]
+    public void VideoWindow_PauseKaraokeMedia_DoesNotEchoStopOrPauseWebMessageToAvoidFeedbackLoop()
+    {
+        var sourcePath = Path.Combine(FindDemoRootDirectory(), "Views", "VideoWindow.xaml.cs");
         var code = File.ReadAllText(sourcePath);
         var start = code.IndexOf("private void PauseKaraokeMedia(", StringComparison.Ordinal);
         var end = code.IndexOf("public void Pause()", StringComparison.Ordinal);

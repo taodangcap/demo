@@ -35,8 +35,9 @@ public static class WebView2Performance
         "--disable-background-timer-throttling " +
         "--disable-renderer-backgrounding " +
         "--disable-backgrounding-occluded-windows " +
-        "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling " +
+        "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,EdgeVideoSuperResolution " +
         "--force-color-profile=srgb " +
+        "--disable-direct-composition " +
         "--disable-direct-composition-video-overlays " +
         "--enable-gpu-rasterization " +
         "--enable-features=CanvasOopRasterization,PlatformHEVCDecoderSupport";
@@ -49,6 +50,8 @@ public static class WebView2Performance
         try
         {
             if (_outputEnv is not null) return _outputEnv;
+
+            Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "FF000000");
 
             var options = new CoreWebView2EnvironmentOptions(BrowserArgs)
             {

@@ -30,17 +30,7 @@ public partial class VideoWindow : Window
     private bool _karaokeAutoNext;
     private bool _karaokeHooksInstalled;
     private bool _processFailureHooked;
-    private bool _watchHooksInstalled;
-    private bool _isWatchFallbackActive;
-    private bool _watchHiddenForOverlay;
-    private bool _karaokeHiddenForWatch;
     private bool _isWindowClosed;
-    private long _watchOperationId;
-    private string? _activeWatchVideoId;
-    private string _activeWatchTitle = string.Empty;
-    private string _watchBannerJson = string.Empty;
-    private bool _watchReportedPlaying;
-    private readonly SemaphoreSlim _watchInitGate = new(1, 1);
     private LedOutputProfile _ledProfile = LedOutputProfile.CreatePresets()[0].Clone();
     private bool _isFrozen;
     private bool _isLocalMediaPlaying;
@@ -108,8 +98,6 @@ public partial class VideoWindow : Window
             _isKaraokePlaying = false;
             try
             {
-                if (_isWatchFallbackActive)
-                    await ApplyKaraokeVolumeAsync();
                 if (e.IsSuccess)
                     await ApplyMarqueeToWebViewAsync();
                 if (_isFrozen && e.IsSuccess)
@@ -447,8 +435,7 @@ public partial class VideoWindow : Window
     {
         var shouldShowWpfBar = !string.IsNullOrWhiteSpace(_marqueeText)
                                && BlackoutOverlay.Visibility != Visibility.Visible
-                               && KaraokeWebView.Visibility != Visibility.Visible
-                               && YouTubeWatchWebView.Visibility != Visibility.Visible;
+                               && KaraokeWebView.Visibility != Visibility.Visible;
         if (!shouldShowWpfBar)
         {
             MarqueeTextBlock.BeginAnimation(Canvas.LeftProperty, null);
@@ -490,8 +477,6 @@ public partial class VideoWindow : Window
     private async Task ApplyMarqueeToWebViewAsync()
     {
         await ApplyMarqueeToCoreAsync(KaraokeWebView.CoreWebView2);
-        if (_isWatchFallbackActive)
-            await ApplyMarqueeToCoreAsync(YouTubeWatchWebView.CoreWebView2);
     }
 
     private async Task ApplyMarqueeToCoreAsync(Microsoft.Web.WebView2.Core.CoreWebView2? core)
@@ -558,10 +543,7 @@ public partial class VideoWindow : Window
     public bool IsKaraokeSessionActive
         => KaraokeWebView.Visibility == Visibility.Visible
            || _karaokeHiddenForOverlay
-           || _karaokeHiddenForWatch
-           || _isKaraokeNavigating
-           || _isWatchFallbackActive
-           || _watchHiddenForOverlay;
+           || _isKaraokeNavigating;
 
     /// <summary>
     /// Set to true before intentionally closing/disarming the output window (e.g. app exit or DisarmOutput).
@@ -597,17 +579,12 @@ public partial class VideoWindow : Window
             _karaokeHiddenForOverlay = true;
             KaraokeWebView.Visibility = Visibility.Collapsed;
         }
-        if (YouTubeWatchWebView.Visibility == Visibility.Visible)
-        {
-            _watchHiddenForOverlay = true;
-            YouTubeWatchWebView.Visibility = Visibility.Collapsed;
-        }
         SyncMarqueeOverlayVisibility();
     }
 
     private void RestoreKaraokeAfterAirspaceOverlay()
     {
-        if (!_karaokeHiddenForOverlay && !_watchHiddenForOverlay)
+        if (!_karaokeHiddenForOverlay)
         {
             SyncMarqueeOverlayVisibility();
             return;
@@ -617,22 +594,8 @@ public partial class VideoWindow : Window
             SyncMarqueeOverlayVisibility();
             return;
         }
-        if (_karaokeHiddenForOverlay)
-        {
-            _karaokeHiddenForOverlay = false;
-            if (!_karaokeHiddenForWatch && !_isWatchFallbackActive)
-                KaraokeWebView.Visibility = Visibility.Visible;
-        }
-        if (_watchHiddenForOverlay)
-        {
-            _watchHiddenForOverlay = false;
-            if (_isWatchFallbackActive)
-            {
-                KaraokeWebView.Visibility = Visibility.Collapsed;
-                _karaokeHiddenForWatch = true;
-                YouTubeWatchWebView.Visibility = Visibility.Visible;
-            }
-        }
+        _karaokeHiddenForOverlay = false;
+        KaraokeWebView.Visibility = Visibility.Visible;
         SyncMarqueeOverlayVisibility();
         _ = ApplyMarqueeToWebViewAsync();
     }
@@ -726,7 +689,7 @@ public partial class VideoWindow : Window
             Player.Pause();
             _isLocalMediaPlaying = false;
         }
-        if (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible)
+        if (KaraokeWebView.Visibility == Visibility.Visible)
             PauseKaraokeMedia();
     }
 
@@ -749,7 +712,7 @@ public partial class VideoWindow : Window
             _resumeMediaAfterFreeze = _isLocalMediaPlaying && Player.Visibility == Visibility.Visible;
             _resumeImageAfterFreeze = _isImageActive && _imageTimer.IsEnabled;
             _resumeKaraokeAfterFreeze = (_isKaraokePlaying || _isKaraokeNavigating) &&
-                                         (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible);
+                                         KaraokeWebView.Visibility == Visibility.Visible;
 
             if (_resumeMediaAfterFreeze)
             {
@@ -777,7 +740,7 @@ public partial class VideoWindow : Window
         }
         if (_resumeImageAfterFreeze && _isImageActive)
             StartImageClock();
-        if (_resumeKaraokeAfterFreeze && (KaraokeWebView.Visibility == Visibility.Visible || YouTubeWatchWebView.Visibility == Visibility.Visible))
+        if (_resumeKaraokeAfterFreeze && KaraokeWebView.Visibility == Visibility.Visible)
             ResumeKaraokeMedia();
 
         _resumeMediaAfterFreeze = false;
@@ -874,7 +837,6 @@ public partial class VideoWindow : Window
             _isImageActive = false;
             HideImages();
             IdlePanel.Visibility = Visibility.Collapsed;
-            StopYouTubeWatch(restoreKaraokeView: false);
 
             // Env GPU + chống throttle khi màn OUTPUT không focus (mượt hơn, gần USB)
             await WebView2Performance.EnsureOptimizedAsync(KaraokeWebView);
@@ -1023,29 +985,6 @@ public partial class VideoWindow : Window
         catch (InvalidOperationException) { }
     }
 
-    private async Task PrewarmYouTubeWatchAsync()
-    {
-        if (_isWindowClosed || _watchHooksInstalled) return;
-        bool gateAcquired = false;
-        try
-        {
-            await _watchInitGate.WaitAsync();
-            gateAcquired = true;
-            if (_isWindowClosed || _watchHooksInstalled) return;
-            await WebView2Performance.EnsureOptimizedAsync(YouTubeWatchWebView);
-            if (_isWindowClosed) return;
-            await EnsureWatchHooksAsync();
-        }
-        catch { /* best-effort pre-warm */ }
-        finally
-        {
-            if (gateAcquired)
-            {
-                try { _watchInitGate.Release(); } catch (ObjectDisposedException) { }
-            }
-        }
-    }
-
     private void OnKaraokeWebMessageReceived(
         object? sender,
         Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
@@ -1055,51 +994,107 @@ public partial class VideoWindow : Window
         catch { message = e.WebMessageAsJson ?? string.Empty; }
         if (string.IsNullOrWhiteSpace(message)) return;
 
-        if (message.Trim().Equals("ESC", StringComparison.OrdinalIgnoreCase))
+        var parsed = ParseKaraokeBridgeMessage(message);
+        if (string.Equals(parsed.Action, "esc", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(parsed.Action, "escape", StringComparison.OrdinalIgnoreCase))
         {
             EscapeRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
 
-        if (message.Trim().Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(parsed.Action, "toggleWindowFullscreen", StringComparison.OrdinalIgnoreCase))
         {
             KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null);
             return;
         }
 
-        var msgType = ExtractKaraokeMessageField(message, "type");
-        if (string.Equals(msgType, "watchFallback", StringComparison.OrdinalIgnoreCase))
-        {
-            HandleWatchFallbackCommand(message);
-            return;
-        }
-
-        var action = ExtractKaraokeMessageField(message, "action");
-        if (!string.IsNullOrWhiteSpace(action) &&
-            (action.Equals("esc", StringComparison.OrdinalIgnoreCase) ||
-             action.Equals("escape", StringComparison.OrdinalIgnoreCase)))
-        {
-            EscapeRequested?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
+        var action = parsed.Action;
         if (!string.IsNullOrWhiteSpace(action) &&
             !action.Equals("progress", StringComparison.OrdinalIgnoreCase))
         {
             ApplyKaraokePlaybackAction(action);
         }
 
-        var position = ExtractKaraokeMessageNumber(message, "position")
-                       ?? ExtractKaraokeMessageNumber(message, "currentTime")
-                       ?? ExtractKaraokeMessageNumber(message, "time");
-        var duration = ExtractKaraokeMessageNumber(message, "duration");
-        if (position is >= 0 && duration is > 0)
-            KaraokeProgressChanged?.Invoke(position.Value, duration.Value);
+        if (parsed.Position is >= 0 && parsed.Duration is > 0)
+            KaraokeProgressChanged?.Invoke(parsed.Position.Value, parsed.Duration.Value);
 
         if (string.IsNullOrWhiteSpace(action) ||
             action.Equals("progress", StringComparison.OrdinalIgnoreCase)) return;
-        var title = ExtractKaraokeMessageField(message, "title");
-        KaraokeStateChanged?.Invoke(action, title);
+        KaraokeStateChanged?.Invoke(action, parsed.Title);
+    }
+
+    internal readonly record struct BridgeMessageEnvelope(
+        string? Type,
+        int Version,
+        string? Action,
+        double? Position,
+        double? Duration,
+        string? Title);
+
+    internal static BridgeMessageEnvelope ParseKaraokeBridgeMessage(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return default;
+
+        var trimmed = raw.Trim();
+        if (trimmed.Equals("ESC", StringComparison.OrdinalIgnoreCase))
+            return new BridgeMessageEnvelope(null, 1, "esc", null, null, null);
+        if (trimmed.Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
+            return new BridgeMessageEnvelope(null, 1, "toggleWindowFullscreen", null, null, null);
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(trimmed);
+            var root = document.RootElement;
+            if (root.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var inner = root.GetString();
+                if (string.IsNullOrWhiteSpace(inner))
+                    return default;
+                var innerTrimmed = inner.Trim();
+                if (innerTrimmed.Equals("ESC", StringComparison.OrdinalIgnoreCase))
+                    return new BridgeMessageEnvelope(null, 1, "esc", null, null, null);
+                if (innerTrimmed.Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
+                    return new BridgeMessageEnvelope(null, 1, "toggleWindowFullscreen", null, null, null);
+                if (!innerTrimmed.StartsWith('{'))
+                    return default;
+                using var innerDoc = System.Text.Json.JsonDocument.Parse(innerTrimmed);
+                return ParseBridgeJsonElement(innerDoc.RootElement);
+            }
+            return ParseBridgeJsonElement(root);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return default;
+        }
+    }
+
+    private static BridgeMessageEnvelope ParseBridgeJsonElement(System.Text.Json.JsonElement root)
+    {
+        if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+            return default;
+
+        var msgType = ExtractStringFromElement(root, "type");
+        var version = (int?)ExtractNumberFromElement(root, "v") ?? (string.Equals(msgType, "scp", StringComparison.OrdinalIgnoreCase) ? 2 : 1);
+        var hasPayload = root.TryGetProperty("payload", out var payload)
+                         && payload.ValueKind == System.Text.Json.JsonValueKind.Object;
+
+        var action = ExtractStringFromElement(root, "action")
+                     ?? (hasPayload ? ExtractStringFromElement(payload, "action") : null);
+        var title = (hasPayload ? ExtractStringFromElement(payload, "title") : null)
+                    ?? ExtractStringFromElement(root, "title");
+        var position = (hasPayload
+                           ? ExtractNumberFromElement(payload, "position")
+                             ?? ExtractNumberFromElement(payload, "currentTime")
+                             ?? ExtractNumberFromElement(payload, "time")
+                           : null)
+                       ?? ExtractNumberFromElement(root, "position")
+                       ?? ExtractNumberFromElement(root, "currentTime")
+                       ?? ExtractNumberFromElement(root, "time");
+        var duration = (hasPayload ? ExtractNumberFromElement(payload, "duration") : null)
+                       ?? ExtractNumberFromElement(root, "duration");
+
+        return new BridgeMessageEnvelope(msgType, version, action, position, duration, title);
     }
 
     private void ApplyKaraokePlaybackAction(string action)
@@ -1124,7 +1119,6 @@ public partial class VideoWindow : Window
         if (action.Equals("paused", StringComparison.OrdinalIgnoreCase) ||
             action.Equals("pause", StringComparison.OrdinalIgnoreCase))
         {
-            if (_isWatchFallbackActive) return;
             _resumeKaraokeAfterFreeze = false;
             PauseKaraokeMedia();
             return;
@@ -1137,34 +1131,15 @@ public partial class VideoWindow : Window
             action.Equals("stop", StringComparison.OrdinalIgnoreCase) ||
             action.Equals("empty", StringComparison.OrdinalIgnoreCase))
         {
-            if (_isWatchFallbackActive) return;
             _resumeKaraokeAfterFreeze = false;
             PauseKaraokeMedia(resetPosition: true);
         }
     }
 
-    private static double? ExtractKaraokeMessageNumber(string json, string field)
+    private static string? ExtractStringFromElement(System.Text.Json.JsonElement element, string field)
     {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.ValueKind == System.Text.Json.JsonValueKind.String)
-            {
-                var inner = root.GetString();
-                if (!string.IsNullOrWhiteSpace(inner) && inner.TrimStart().StartsWith('{'))
-                {
-                    using var innerDoc = System.Text.Json.JsonDocument.Parse(inner);
-                    if (innerDoc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
-                        return ExtractNumberFromElement(innerDoc.RootElement, field);
-                }
-                return null;
-            }
-            if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
-                return ExtractNumberFromElement(root, field);
-        }
-        catch (System.Text.Json.JsonException) { }
-        return null;
+        if (!element.TryGetProperty(field, out var value)) return null;
+        return value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
     }
 
     private static double? ExtractNumberFromElement(System.Text.Json.JsonElement element, string field)
@@ -1177,37 +1152,6 @@ public partial class VideoWindow : Window
                 System.Globalization.CultureInfo.InvariantCulture, out number))
             return number;
         return null;
-    }
-
-    private static string? ExtractKaraokeMessageField(string json, string field)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.ValueKind == System.Text.Json.JsonValueKind.String)
-            {
-                var inner = root.GetString();
-                if (!string.IsNullOrWhiteSpace(inner) && inner.TrimStart().StartsWith('{'))
-                {
-                    using var innerDoc = System.Text.Json.JsonDocument.Parse(inner);
-                    if (innerDoc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                        innerDoc.RootElement.TryGetProperty(field, out var innerVal) &&
-                        innerVal.ValueKind == System.Text.Json.JsonValueKind.String)
-                        return innerVal.GetString();
-                }
-                return null;
-            }
-            return root.ValueKind == System.Text.Json.JsonValueKind.Object &&
-                   root.TryGetProperty(field, out var value) &&
-                   value.ValueKind == System.Text.Json.JsonValueKind.String
-                ? value.GetString()
-                : null;
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return null;
-        }
     }
 
     private async Task ApplyKaraokeAutoNextAsync()
@@ -1229,18 +1173,19 @@ public partial class VideoWindow : Window
             if (core is null) return;
             if (message.TrimStart().StartsWith('{')) core.PostWebMessageAsJson(message);
             else core.PostWebMessageAsString(message);
-            if (message.Contains("\"action\":\"stop\"", StringComparison.OrdinalIgnoreCase))
+            var action = ParseKaraokeBridgeMessage(message).Action;
+            if (string.Equals(action, "stop", StringComparison.OrdinalIgnoreCase))
             {
                 _isKaraokePlaying = false;
                 _resumeKaraokeAfterFreeze = false;
                 PauseKaraokeMedia(resetPosition: true);
             }
-            else if (message.Contains("\"action\":\"pause\"", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(action, "pause", StringComparison.OrdinalIgnoreCase))
             {
                 _resumeKaraokeAfterFreeze = false;
                 PauseKaraokeMedia();
             }
-            else if (message.Contains("\"action\":\"play\"", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(action, "play", StringComparison.OrdinalIgnoreCase))
             {
                 if (_isFrozen)
                 {
@@ -1251,8 +1196,6 @@ public partial class VideoWindow : Window
                 {
                     _isKaraokePlaying = true;
                     _resumeKaraokeAfterFreeze = false;
-                    if (_isWatchFallbackActive)
-                        ResumeKaraokeMedia();
                     _ = ApplyKaraokeVolumeAsync();
                 }
             }
@@ -1277,11 +1220,6 @@ public partial class VideoWindow : Window
     {
         positionSeconds = Math.Max(0, positionSeconds);
         var value = positionSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (_isWatchFallbackActive)
-        {
-            await SendWatchControlAsync($"seek:{value}");
-            return;
-        }
         PostMessage($"{{\"type\":\"karaoke\",\"action\":\"seek\",\"position\":{value},\"time\":{value}}}");
         try
         {
@@ -1304,26 +1242,8 @@ public partial class VideoWindow : Window
 
         try
         {
-            if (_isWatchFallbackActive && YouTubeWatchWebView.CoreWebView2 is { } watchCore)
-            {
-                watchCore.IsMuted = effectiveMuted;
-                await watchCore.ExecuteScriptAsync(
-                    $"window.__scpWatchVolume={value};window.__scpWatchMuted={muted};" +
-                    $"if(window.__scpWatchApplyAudio)window.__scpWatchApplyAudio();");
-            }
-        }
-        catch { /* watch navigation in progress */ }
-
-        try
-        {
             var core = KaraokeWebView.CoreWebView2;
             if (core is null) return;
-            // While Native Watch Mode owns audio, keep KaraokeWebView muted so hidden embeds never bleed audio.
-            if (_isWatchFallbackActive)
-            {
-                core.IsMuted = true;
-                return;
-            }
             core.IsMuted = effectiveMuted;
             if (!effectiveMuted)
                 PostMessage($"{{\"type\":\"karaoke\",\"action\":\"volume\",\"value\":{percent},\"scale\":\"percent\"}}");
@@ -1335,12 +1255,10 @@ public partial class VideoWindow : Window
 
     public void HideKaraoke()
     {
-        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
         _karaokeHiddenForOverlay = false;
-        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1387,10 +1305,8 @@ public partial class VideoWindow : Window
             }
         }
 
-        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         _karaokeHiddenForOverlay = false;
-        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         _isKaraokePlaying = false;
         IdlePanel.Visibility = Visibility.Collapsed;
@@ -1485,20 +1401,6 @@ public partial class VideoWindow : Window
     private void PauseKaraokeMedia(bool resetPosition = false)
     {
         _isKaraokePlaying = false;
-        if (_isWatchFallbackActive)
-        {
-            try
-            {
-                if (YouTubeWatchWebView.CoreWebView2 is { } watchCore)
-                {
-                    watchCore.IsMuted = true;
-                    _ = watchCore.ExecuteScriptAsync(resetPosition
-                        ? "if(window.__scpWatchControl)window.__scpWatchControl('stop');"
-                        : "if(window.__scpWatchControl)window.__scpWatchControl('pause');");
-                }
-            }
-            catch { /* ignore */ }
-        }
         try
         {
             var core = KaraokeWebView.CoreWebView2;
@@ -1520,24 +1422,6 @@ public partial class VideoWindow : Window
 
     private void ResumeKaraokeMedia()
     {
-        if (_isWatchFallbackActive)
-        {
-            try
-            {
-                if (YouTubeWatchWebView.CoreWebView2 is { } watchCore)
-                {
-                    watchCore.IsMuted = _karaokeMuted;
-                    var value = _karaokeVolume.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    var muted = _karaokeMuted ? "true" : "false";
-                    _ = watchCore.ExecuteScriptAsync(
-                        $"window.__scpWatchVolume={value};window.__scpWatchMuted={muted};" +
-                        "if(window.__scpWatchControl)window.__scpWatchControl('play');");
-                    _isKaraokePlaying = true;
-                }
-            }
-            catch { /* ignore */ }
-            return;
-        }
         try
         {
             var core = KaraokeWebView.CoreWebView2;
@@ -1617,13 +1501,11 @@ public partial class VideoWindow : Window
     /// <summary>Clear media, show black + logo (safe between songs).</summary>
     public void ShowStandby()
     {
-        // Hide WebViews BEFORE clearing airspace overlays so overlays never flash a 1-frame WebView underneath.
-        StopYouTubeWatch(restoreKaraokeView: false);
+        // Hide WebView BEFORE clearing airspace overlays so overlays never flash a 1-frame WebView underneath.
         PauseKaraokeMedia();
         try { KaraokeWebView.CoreWebView2?.Stop(); } catch { /* ignore */ }
         _isKaraokeNavigating = false;
         _karaokeHiddenForOverlay = false;
-        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1654,10 +1536,8 @@ public partial class VideoWindow : Window
 
     private void PlayImage(string filePath)
     {
-        StopYouTubeWatch(restoreKaraokeView: false);
         PauseKaraokeMedia();
         _karaokeHiddenForOverlay = false;
-        _karaokeHiddenForWatch = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
         Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
@@ -1870,7 +1750,6 @@ public partial class VideoWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isWindowClosed = true;
-        Interlocked.Increment(ref _watchOperationId);
         CancelPendingLocalMediaStart();
         _transitionFadeTcs?.TrySetResult(false);
         _transitionFadeTcs = null;
@@ -1900,20 +1779,7 @@ public partial class VideoWindow : Window
             }
         }
         catch { }
-        try
-        {
-            if (YouTubeWatchWebView.CoreWebView2 is { } watchCore)
-            {
-                watchCore.WebMessageReceived -= OnWatchWebMessageReceived;
-                watchCore.NewWindowRequested -= OnWebViewNewWindowRequested;
-                watchCore.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
-                watchCore.ProcessFailed -= OnWatchProcessFailed;
-            }
-        }
-        catch { }
-        try { YouTubeWatchWebView.Dispose(); } catch { }
         try { KaraokeWebView.Dispose(); } catch { }
-        _watchInitGate.Dispose();
         _karaokeNavigationStartGate.Dispose();
         _localMediaStartGate.Dispose();
         base.OnClosed(e);
@@ -1932,20 +1798,6 @@ public partial class VideoWindow : Window
         // Keep fullscreen strictly scoped inside the PROGRAM WebView; never auto-toggle external M1/M2 window.
     }
 
-    private void OnWatchProcessFailed(
-        object? sender,
-        Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedEventArgs e)
-    {
-        if (_isWindowClosed) return;
-        Dispatcher.BeginInvoke(() =>
-        {
-            if (!_isWatchFallbackActive) return;
-            var failedId = _activeWatchVideoId;
-            StopYouTubeWatch(restoreKaraokeView: true);
-            NotifyKaraokeWatchError(failedId, $"Watch process failed ({e.ProcessFailedKind})");
-        });
-    }
-
     /// <summary>
     /// Reloads active WebView2 content so newly installed/toggled browser extensions
     /// (e.g. uBlock Origin Lite) inject rules and scriptlets immediately.
@@ -1955,629 +1807,11 @@ public partial class VideoWindow : Window
         if (_isWindowClosed) return;
         try
         {
-            if (_isWatchFallbackActive && YouTubeWatchWebView.CoreWebView2 is { } watchCore)
-            {
-                watchCore.Reload();
-            }
-            else if (KaraokeWebView.Visibility == Visibility.Visible && KaraokeWebView.CoreWebView2 is { } karaokeCore)
+            if (KaraokeWebView.Visibility == Visibility.Visible && KaraokeWebView.CoreWebView2 is { } karaokeCore)
             {
                 karaokeCore.Reload();
             }
         }
         catch { /* best effort */ }
-    }
-
-    private void NotifyKaraokeWatchError(string? videoId, string reason)
-    {
-        try
-        {
-            var payload = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                type = "watchError",
-                videoId = videoId ?? string.Empty,
-                reason
-            });
-            KaraokeWebView.CoreWebView2?.PostWebMessageAsJson(payload);
-        }
-        catch { /* ignore */ }
-    }
-
-    // ─── Native YouTube Watch Layer (0% embed-block playback on youtube.com/watch) ───
-
-    private void HandleWatchFallbackCommand(string json)
-    {
-        // Browser/Watch mode is disabled by design — playback uses YouTube Embed 1920x1080 exclusively.
-        if (_isWatchFallbackActive)
-            StopYouTubeWatch(restoreKaraokeView: true);
-    }
-
-    private async Task StartYouTubeWatchAsync(string videoId, string title)
-    {
-        if (_isWindowClosed || _isFrozen) return;
-        if (!System.Text.RegularExpressions.Regex.IsMatch(videoId, @"^[A-Za-z0-9_-]{6,20}$"))
-            return;
-
-        var opId = Interlocked.Increment(ref _watchOperationId);
-        bool gateAcquired = false;
-        try
-        {
-            await _watchInitGate.WaitAsync();
-            gateAcquired = true;
-            if (_isWindowClosed || _isFrozen || opId != Volatile.Read(ref _watchOperationId))
-                return;
-
-            await WebView2Performance.EnsureOptimizedAsync(YouTubeWatchWebView);
-            if (_isWindowClosed || _isFrozen || opId != Volatile.Read(ref _watchOperationId))
-                return;
-
-            await EnsureWatchHooksAsync();
-        }
-        catch (ObjectDisposedException)
-        {
-            return;
-        }
-        catch
-        {
-            if (!_isWindowClosed && opId == Volatile.Read(ref _watchOperationId))
-                NotifyKaraokeWatchError(videoId, "WebView2 watch init failed");
-            return;
-        }
-        finally
-        {
-            if (gateAcquired)
-            {
-                try { _watchInitGate.Release(); } catch (ObjectDisposedException) { }
-            }
-        }
-
-        if (_isWindowClosed || _isFrozen || opId != Volatile.Read(ref _watchOperationId))
-            return;
-
-        var core = YouTubeWatchWebView.CoreWebView2;
-        if (core is null) return;
-
-        _isWatchFallbackActive = true;
-        _activeWatchVideoId = videoId;
-        _activeWatchTitle = title ?? string.Empty;
-        _watchReportedPlaying = false;
-        core.IsMuted = _karaokeMuted;
-        try
-        {
-            if (KaraokeWebView.CoreWebView2 is { } karaokeCore)
-                karaokeCore.IsMuted = true;
-        }
-        catch { /* ignore */ }
-
-        // Collapse KaraokeWebView's Win32 HWND so it NEVER overlaps YouTubeWatchWebView
-        // in airspace/DWM thumbnail preview (its CoreWebView2/JS/WebSocket stay 100% alive).
-        if (KaraokeWebView.Visibility == Visibility.Visible)
-        {
-            _karaokeHiddenForWatch = true;
-            KaraokeWebView.Visibility = Visibility.Collapsed;
-        }
-        else if (_karaokeHiddenForOverlay)
-        {
-            _karaokeHiddenForWatch = true;
-        }
-
-        if (HasBlockingAirspaceOverlay())
-        {
-            _watchHiddenForOverlay = true;
-            YouTubeWatchWebView.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            _watchHiddenForOverlay = false;
-            YouTubeWatchWebView.Visibility = Visibility.Visible;
-            ScheduleProgramLayout();
-            ProgramCanvas.UpdateLayout();
-            YouTubeWatchWebView.UpdateLayout();
-        }
-        SyncMarqueeOverlayVisibility();
-
-        // Sync target volume/mute before navigating so MC Talkover / Mute never blasts at 100%.
-        _ = ApplyKaraokeVolumeAsync();
-
-        var url = $"https://www.youtube.com/watch?v={Uri.EscapeDataString(videoId)}&autoplay=1&rel=0";
-        try
-        {
-            core.Navigate(url);
-        }
-        catch
-        {
-            NotifyKaraokeWatchError(videoId, "Watch navigation failed");
-        }
-    }
-
-    private void StopYouTubeWatch(bool restoreKaraokeView = true)
-    {
-        Interlocked.Increment(ref _watchOperationId);
-        var wasHiddenForWatch = _karaokeHiddenForWatch;
-        _isWatchFallbackActive = false;
-        _watchHiddenForOverlay = false;
-        _karaokeHiddenForWatch = false;
-        _activeWatchVideoId = null;
-        _activeWatchTitle = string.Empty;
-        _watchBannerJson = string.Empty;
-        _watchReportedPlaying = false;
-        YouTubeWatchWebView.Visibility = Visibility.Collapsed;
-        try
-        {
-            if (YouTubeWatchWebView.CoreWebView2 is { } core)
-            {
-                core.IsMuted = true;
-                core.Stop();
-                core.Navigate("about:blank");
-            }
-        }
-        catch { /* ignore */ }
-
-        if (restoreKaraokeView && wasHiddenForWatch)
-        {
-            if (HasBlockingAirspaceOverlay())
-            {
-                _karaokeHiddenForOverlay = true;
-            }
-            else
-            {
-                KaraokeWebView.Visibility = Visibility.Visible;
-                ScheduleProgramLayout();
-                ProgramCanvas.UpdateLayout();
-                KaraokeWebView.UpdateLayout();
-            }
-        }
-        SyncMarqueeOverlayVisibility();
-    }
-
-    private async Task EnsureWatchHooksAsync()
-    {
-        var core = YouTubeWatchWebView.CoreWebView2;
-        if (core is null || _watchHooksInstalled) return;
-
-        core.WebMessageReceived -= OnWatchWebMessageReceived;
-        core.WebMessageReceived += OnWatchWebMessageReceived;
-        core.NewWindowRequested -= OnWebViewNewWindowRequested;
-        core.NewWindowRequested += OnWebViewNewWindowRequested;
-        core.ContainsFullScreenElementChanged -= OnWebViewFullScreenElementChanged;
-        core.ContainsFullScreenElementChanged += OnWebViewFullScreenElementChanged;
-        core.ProcessFailed -= OnWatchProcessFailed;
-        core.ProcessFailed += OnWatchProcessFailed;
-
-        // Block YouTube's built-in autoplay from hijacking the stage TV to a random unrelated video.
-        YouTubeWatchWebView.NavigationStarting += (_, e) =>
-        {
-            if (!_isWatchFallbackActive || string.IsNullOrEmpty(_activeWatchVideoId)) return;
-            var uriStr = e.Uri ?? string.Empty;
-            if (uriStr.StartsWith("about:", StringComparison.OrdinalIgnoreCase)) return;
-            if (Uri.TryCreate(uriStr, UriKind.Absolute, out var uri) &&
-                uri.Host.EndsWith("youtube.com", StringComparison.OrdinalIgnoreCase) &&
-                uri.AbsolutePath.Equals("/watch", StringComparison.OrdinalIgnoreCase))
-            {
-                var query = uri.Query;
-                var match = System.Text.RegularExpressions.Regex.Match(query, @"(?:^\?|&)v=([^&]+)");
-                if (match.Success)
-                {
-                    var navVideoId = Uri.UnescapeDataString(match.Groups[1].Value);
-                    if (!string.Equals(navVideoId, _activeWatchVideoId, StringComparison.Ordinal))
-                    {
-                        e.Cancel = true;
-                    }
-                }
-            }
-        };
-
-        YouTubeWatchWebView.NavigationCompleted += async (_, e) =>
-        {
-            if (!_isWatchFallbackActive) return;
-            if (!e.IsSuccess)
-            {
-                if (e.WebErrorStatus != Microsoft.Web.WebView2.Core.CoreWebView2WebErrorStatus.OperationCanceled)
-                {
-                    NotifyKaraokeWatchError(_activeWatchVideoId, $"Navigation failed: {e.WebErrorStatus}");
-                }
-                return;
-            }
-            await ApplyKaraokeVolumeAsync();
-            await ApplyMarqueeToWebViewAsync();
-            await ApplyBannerToWatchWebViewAsync();
-        };
-
-        await core.AddScriptToExecuteOnDocumentCreatedAsync(
-            """
-            (function () {
-              if (window.self !== window.top) return;
-              if (window.__scpWatchHooked) return;
-              window.__scpWatchHooked = true;
-              window.__scpWatchVolume = 1.0;
-              window.__scpWatchMuted = false;
-              window.__scpWatchFullBleed = true;
-              var userPaused = false;
-              var endedForId = null;
-              var startedForId = null;
-              var lastAdShowing = false;
-              var adCooldownTicks = 0;
-              var errorReportedForId = null;
-              var pageLoadedAt = Date.now();
-
-              function injectTheaterCss() {
-                if (!location.hostname.includes('youtube.com') || !location.pathname.startsWith('/watch')) return;
-                var existing = document.getElementById('__scpYtWatchStyle');
-                if (!window.__scpWatchFullBleed) {
-                  if (existing) existing.remove();
-                  try {
-                    var mp0 = document.getElementById('movie_player');
-                    var v0 = document.querySelector('video.html5-main-video');
-                    if (mp0) { mp0.style.removeProperty('position'); mp0.style.removeProperty('inset'); mp0.style.removeProperty('width'); mp0.style.removeProperty('height'); mp0.style.removeProperty('max-width'); mp0.style.removeProperty('max-height'); mp0.style.removeProperty('z-index'); }
-                    if (v0) { v0.style.removeProperty('position'); v0.style.removeProperty('inset'); v0.style.removeProperty('left'); v0.style.removeProperty('top'); v0.style.removeProperty('width'); v0.style.removeProperty('height'); v0.style.removeProperty('max-width'); v0.style.removeProperty('max-height'); v0.style.removeProperty('object-fit'); }
-                    window.dispatchEvent(new Event('resize'));
-                  } catch (_) {}
-                  return;
-                }
-                if (existing) return;
-                var style = document.createElement('style');
-                style.id = '__scpYtWatchStyle';
-                style.textContent = [
-                  'html, body { background: #000 !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; }',
-                  'ytd-masthead, #masthead-container, #secondary, #below, #related, #comments, #guide, tp-yt-app-drawer, ytd-mini-guide-renderer, ytd-miniplayer, #chat, ytd-merch-shelf-renderer, #cinematics, ytd-popup-container, tp-yt-paper-dialog, .ytp-chrome-top, .ytp-watermark, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-fullscreen-grid-stills-container, .ytp-autonav-endscreen-upnext-container { display: none !important; }',
-                  'ytd-app, #content, #page-manager, ytd-watch-flexy, #full-bleed-container, #player-full-bleed-container, #columns, #primary, #primary-inner, #player, #player-container-outer, #player-container-inner, #player-container, #ytd-player { position: static !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; clip-path: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }',
-                  '#movie_player { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483000 !important; background: #000 !important; }',
-                  '#movie_player .html5-video-container { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; }',
-                  '#movie_player video.html5-main-video { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
-                ].join('\n');
-                (document.head || document.documentElement).appendChild(style);
-                try { window.dispatchEvent(new Event('resize')); } catch (_) {}
-              }
-
-              document.addEventListener('click', function (e) {
-                try {
-                  if (e.target && e.target.closest && e.target.closest('.ytp-fullscreen-button, .ytp-size-button')) {
-                    e.preventDefault();
-                    e.stopImmediatePropagation();
-                    window.__scpWatchFullBleed = !window.__scpWatchFullBleed;
-                    injectTheaterCss();
-                  }
-                } catch (_) {}
-              }, true);
-
-              window.__scpWatchApplyAudio = function () {
-                try {
-                  var v = document.querySelector('video.html5-main-video');
-                  if (!v) return;
-                  var vol = Math.max(0, Math.min(1, Number(window.__scpWatchVolume)));
-                  if (Number.isFinite(vol) && Math.abs(v.volume - vol) > 0.01) v.volume = vol;
-                  var targetMuted = !!window.__scpWatchMuted;
-                  if (v.muted !== targetMuted) v.muted = targetMuted;
-                } catch (_) {}
-              };
-
-              window.__scpWatchControl = function (cmd) {
-                try {
-                  var mp = document.getElementById('movie_player');
-                  var v = document.querySelector('video.html5-main-video');
-                  if (!v && !mp) return;
-                  if (cmd === 'play') {
-                    userPaused = false;
-                    window.__scpWatchApplyAudio();
-                    if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
-                    if (v) v.play().catch(function () {});
-                  } else if (cmd === 'pause') {
-                    userPaused = true;
-                    if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
-                    if (v) v.pause();
-                  } else if (cmd === 'toggle') {
-                    var isPaused = v ? v.paused : (mp && typeof mp.getPlayerState === 'function' ? mp.getPlayerState() !== 1 : true);
-                    if (isPaused) {
-                      userPaused = false;
-                      window.__scpWatchApplyAudio();
-                      if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
-                      if (v) v.play().catch(function () {});
-                    } else {
-                      userPaused = true;
-                      if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
-                      if (v) v.pause();
-                    }
-                  } else if (cmd === 'replay') {
-                    userPaused = false;
-                    endedForId = null;
-                    if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(0, true); } catch (_) {} }
-                    if (v) v.currentTime = 0;
-                    window.__scpWatchApplyAudio();
-                    if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
-                    if (v) v.play().catch(function () {});
-                  } else if (cmd === 'stop') {
-                    userPaused = true;
-                    if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
-                    if (v) { v.pause(); v.muted = true; }
-                  } else if (typeof cmd === 'string' && cmd.indexOf('fullscreen:') === 0) {
-                    window.__scpWatchFullBleed = cmd === 'fullscreen:1';
-                    injectTheaterCss();
-                  } else if (typeof cmd === 'string' && cmd.indexOf('seek:') === 0) {
-                    var sec = parseFloat(cmd.slice(5));
-                    if (Number.isFinite(sec)) {
-                      var dur = (mp && typeof mp.getDuration === 'function' ? Number(mp.getDuration()) : 0) || (v && Number.isFinite(v.duration) ? v.duration : 0);
-                      var maxT = dur > 0 ? dur : sec;
-                      var clamped = Math.max(0, Math.min(sec, maxT));
-                      if (maxT > 0 && clamped < maxT - 1.5) endedForId = null;
-                      if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(clamped, true); } catch (_) {} }
-                      if (v) v.currentTime = clamped;
-                    }
-                  }
-                } catch (_) {}
-              };
-
-              window.addEventListener('keydown', function (e) {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  try { chrome.webview.postMessage('ESC'); } catch (_) {}
-                }
-              }, true);
-
-              function watchTick() {
-                injectTheaterCss();
-                if (!location.hostname.includes('youtube.com') || !location.pathname.startsWith('/watch')) return;
-                var vid = new URLSearchParams(location.search).get('v') || '';
-                if (!vid) return;
-
-                var mp = document.getElementById('movie_player');
-                var errEl = document.querySelector('.ytp-error, ytd-player-error-message-renderer:not([hidden])');
-                if (errEl && errEl.offsetParent !== null && errorReportedForId !== vid && (Date.now() - pageLoadedAt) > 2500) {
-                  errorReportedForId = vid;
-                  try {
-                    chrome.webview.postMessage(JSON.stringify({
-                      type: 'watchError',
-                      videoId: vid,
-                      reason: (errEl.textContent || 'YouTube player error').trim().slice(0, 140)
-                    }));
-                  } catch (_) {}
-                  return;
-                }
-
-                var adShowing = !!(mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
-                if (lastAdShowing && !adShowing) {
-                  adCooldownTicks = 5;
-                } else if (adCooldownTicks > 0 && !adShowing) {
-                  adCooldownTicks--;
-                }
-                lastAdShowing = adShowing;
-
-                var v = document.querySelector('video.html5-main-video');
-                if (!v) return;
-
-                // Override YouTube JS inline sizing only while full-bleed inside PROGRAM is active.
-                if (window.__scpWatchFullBleed) {
-                  try {
-                    if (mp) {
-                      mp.style.setProperty('position', 'fixed', 'important');
-                      mp.style.setProperty('inset', '0', 'important');
-                      mp.style.setProperty('width', '100vw', 'important');
-                      mp.style.setProperty('height', '100vh', 'important');
-                      mp.style.setProperty('max-width', 'none', 'important');
-                      mp.style.setProperty('max-height', 'none', 'important');
-                      mp.style.setProperty('z-index', '2147483000', 'important');
-                    }
-                    v.style.setProperty('position', 'absolute', 'important');
-                    v.style.setProperty('inset', '0', 'important');
-                    v.style.setProperty('left', '0', 'important');
-                    v.style.setProperty('top', '0', 'important');
-                    v.style.setProperty('width', '100%', 'important');
-                    v.style.setProperty('height', '100%', 'important');
-                    v.style.setProperty('max-width', 'none', 'important');
-                    v.style.setProperty('max-height', 'none', 'important');
-                    v.style.setProperty('object-fit', 'contain', 'important');
-                  } catch (_) {}
-                }
-
-                // Keep MC Talkover / Mute / Master volume enforced even when YouTube restores its saved volume.
-                window.__scpWatchApplyAudio();
-
-                if (startedForId !== vid) {
-                  if (!userPaused && v.paused) {
-                    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
-                    v.play().catch(function () {});
-                  }
-                  if (!v.paused && v.readyState >= 2) {
-                    startedForId = vid;
-                    endedForId = null;
-                    try { window.dispatchEvent(new Event('resize')); } catch (_) {}
-                  }
-                }
-
-                var ct = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-                var dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-                if (dur > 5 && ct < dur - 2.0 && endedForId === vid) {
-                  endedForId = null;
-                }
-
-                var playing = !v.paused && !v.ended && v.readyState >= 2;
-                var isEnded = !adShowing && adCooldownTicks === 0 && (v.ended || (dur > 5 && ct >= dur - 0.35));
-
-                try {
-                  chrome.webview.postMessage(JSON.stringify({
-                    type: 'watchProgress',
-                    videoId: vid,
-                    playing: playing,
-                    currentTime: ct,
-                    duration: dur,
-                    adShowing: adShowing
-                  }));
-                } catch (_) {}
-
-                if (isEnded && endedForId !== vid) {
-                  endedForId = vid;
-                  try { v.pause(); } catch (_) {}
-                  try {
-                    chrome.webview.postMessage(JSON.stringify({
-                      type: 'watchEnded',
-                      videoId: vid
-                    }));
-                  } catch (_) {}
-                }
-              }
-
-              // Inject theater CSS & start autoplay immediately without waiting for the first interval tick.
-              injectTheaterCss();
-              if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', function () { injectTheaterCss(); watchTick(); }, { once: true });
-              } else {
-                watchTick();
-              }
-              setInterval(watchTick, 200);
-            })();
-            """);
-
-        _watchHooksInstalled = true;
-    }
-
-    private async Task SendWatchControlAsync(string command)
-    {
-        try
-        {
-            var core = YouTubeWatchWebView.CoreWebView2;
-            if (core is null) return;
-            var escaped = System.Text.Json.JsonSerializer.Serialize(command);
-            await core.ExecuteScriptAsync($"if(window.__scpWatchControl)window.__scpWatchControl({escaped});");
-        }
-        catch { /* ignore */ }
-    }
-
-    private async Task ApplyBannerToWatchWebViewAsync()
-    {
-        try
-        {
-            var core = YouTubeWatchWebView.CoreWebView2;
-            if (core is null) return;
-            if (string.IsNullOrWhiteSpace(_watchBannerJson))
-            {
-                await core.ExecuteScriptAsync(
-                    "(function(){var a=document.getElementById('__scpStageTopLeft');if(a)a.remove();var b=document.getElementById('__scpStageTopRight');if(b)b.remove();})();");
-                return;
-            }
-
-            var currentSinger = ExtractKaraokeMessageField(_watchBannerJson, "currentSinger") ?? string.Empty;
-            var nextTitle = ExtractKaraokeMessageField(_watchBannerJson, "nextTitle") ?? string.Empty;
-            var nextSinger = ExtractKaraokeMessageField(_watchBannerJson, "nextSinger") ?? string.Empty;
-            var showUpNext = string.Equals(ExtractKaraokeMessageField(_watchBannerJson, "showUpNext"), "1", StringComparison.Ordinal);
-            var showSinger = string.Equals(ExtractKaraokeMessageField(_watchBannerJson, "showSinger"), "1", StringComparison.Ordinal);
-
-            var csJson = System.Text.Json.JsonSerializer.Serialize(currentSinger);
-            var ntJson = System.Text.Json.JsonSerializer.Serialize(nextTitle);
-            var nsJson = System.Text.Json.JsonSerializer.Serialize(nextSinger);
-
-            var script =
-                "(function(){" +
-                "var cs=" + csJson + ",nt=" + ntJson + ",ns=" + nsJson +
-                ",showS=" + (showSinger ? "true" : "false") + ",showN=" + (showUpNext ? "true" : "false") + ";" +
-                "var tl=document.getElementById('__scpStageTopLeft');" +
-                "if(showS && cs){" +
-                "  if(!tl){tl=document.createElement('div');tl.id='__scpStageTopLeft';document.body.appendChild(tl);}" +
-                "  tl.style.cssText='position:fixed;top:22px;left:24px;z-index:2147483645;pointer-events:none;background:rgba(8,14,26,0.86);border:1.5px solid rgba(56,189,248,0.55);border-radius:14px;padding:10px 18px;box-shadow:0 12px 32px rgba(0,0,0,0.65);backdrop-filter:blur(10px);font-family:\"Segoe UI\",Arial,sans-serif;max-width:44vw;';" +
-                "  tl.textContent='';" +
-                "  var lbl=document.createElement('div');lbl.textContent='🎤 ĐANG HÁT';lbl.style.cssText='font-size:11px;font-weight:800;letter-spacing:1.2px;color:#38BDF8;text-transform:uppercase;margin-bottom:2px;';" +
-                "  var nm=document.createElement('div');nm.textContent=cs;nm.style.cssText='font-size:20px;font-weight:800;color:#FFFFFF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';" +
-                "  tl.appendChild(lbl);tl.appendChild(nm);" +
-                "} else if(tl){tl.remove();}" +
-                "var tr=document.getElementById('__scpStageTopRight');" +
-                "if(showN && nt){" +
-                "  if(!tr){tr=document.createElement('div');tr.id='__scpStageTopRight';document.body.appendChild(tr);}" +
-                "  tr.style.cssText='position:fixed;top:22px;right:24px;z-index:2147483645;pointer-events:none;background:rgba(8,14,26,0.90);border:1.5px solid rgba(52,211,153,0.55);border-radius:14px;padding:12px 18px;box-shadow:0 12px 32px rgba(0,0,0,0.7);backdrop-filter:blur(10px);font-family:\"Segoe UI\",Arial,sans-serif;max-width:44vw;';" +
-                "  tr.textContent='';" +
-                "  var b=document.createElement('div');b.textContent='⏭ BÀI TIẾP THEO';b.style.cssText='font-size:11px;font-weight:800;letter-spacing:1.2px;color:#34D399;text-transform:uppercase;margin-bottom:3px;';" +
-                "  var t=document.createElement('div');t.textContent=nt;t.style.cssText='font-size:19px;font-weight:800;color:#FFFFFF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';" +
-                "  tr.appendChild(b);tr.appendChild(t);" +
-                "  if(ns){var s=document.createElement('div');s.textContent='🎤 '+ns;s.style.cssText='font-size:14px;font-weight:700;color:#FCD34D;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';tr.appendChild(s);}" +
-                "} else if(tr){tr.remove();}" +
-                "})();";
-            await core.ExecuteScriptAsync(script);
-        }
-        catch { /* navigation in progress */ }
-    }
-
-    private void OnWatchWebMessageReceived(
-        object? sender,
-        Microsoft.Web.WebView2.Core.CoreWebView2WebMessageReceivedEventArgs e)
-    {
-        string message;
-        try { message = e.TryGetWebMessageAsString(); }
-        catch { message = e.WebMessageAsJson ?? string.Empty; }
-        if (string.IsNullOrWhiteSpace(message)) return;
-
-        if (message.Trim().Equals("ESC", StringComparison.OrdinalIgnoreCase))
-        {
-            EscapeRequested?.Invoke(this, EventArgs.Empty);
-            return;
-        }
-
-        if (message.Trim().Equals("TOGGLE_FULLSCREEN", StringComparison.OrdinalIgnoreCase))
-        {
-            KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null);
-            return;
-        }
-
-        if (!_isWatchFallbackActive) return;
-
-        var msgType = ExtractKaraokeMessageField(message, "type");
-        var videoId = ExtractKaraokeMessageField(message, "videoId");
-        if (!string.IsNullOrEmpty(_activeWatchVideoId) &&
-            !string.IsNullOrEmpty(videoId) &&
-            !string.Equals(videoId, _activeWatchVideoId, StringComparison.Ordinal))
-            return;
-
-        if (string.Equals(msgType, "watchProgress", StringComparison.OrdinalIgnoreCase))
-        {
-            var ct = ExtractKaraokeMessageNumber(message, "currentTime") ?? 0;
-            var dur = ExtractKaraokeMessageNumber(message, "duration") ?? 0;
-            var playing = message.Contains("\"playing\":true", StringComparison.OrdinalIgnoreCase);
-            var adShowing = message.Contains("\"adShowing\":true", StringComparison.OrdinalIgnoreCase);
-
-            if (!adShowing && dur > 0)
-                KaraokeProgressChanged?.Invoke(ct, dur);
-
-            _isKaraokePlaying = playing;
-            if (playing && !_watchReportedPlaying)
-            {
-                _watchReportedPlaying = true;
-                KaraokeStateChanged?.Invoke("playing", _activeWatchTitle);
-            }
-
-            try
-            {
-                var forward = System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    type = "watchState",
-                    videoId = _activeWatchVideoId,
-                    playing,
-                    currentTime = ct,
-                    duration = dur,
-                    adShowing
-                });
-                KaraokeWebView.CoreWebView2?.PostWebMessageAsJson(forward);
-            }
-            catch { /* ignore */ }
-            return;
-        }
-
-        if (string.Equals(msgType, "watchEnded", StringComparison.OrdinalIgnoreCase))
-        {
-            _isKaraokePlaying = false;
-            try
-            {
-                var forward = System.Text.Json.JsonSerializer.Serialize(new
-                {
-                    type = "watchEnded",
-                    videoId = _activeWatchVideoId
-                });
-                KaraokeWebView.CoreWebView2?.PostWebMessageAsJson(forward);
-            }
-            catch { /* ignore */ }
-            return;
-        }
-
-        if (string.Equals(msgType, "watchError", StringComparison.OrdinalIgnoreCase))
-        {
-            var reason = ExtractKaraokeMessageField(message, "reason") ?? "Watch playback error";
-            _isKaraokePlaying = false;
-            NotifyKaraokeWatchError(_activeWatchVideoId, reason);
-        }
     }
 }
