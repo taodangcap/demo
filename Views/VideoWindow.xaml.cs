@@ -115,6 +115,7 @@ public partial class VideoWindow : Window
             ScheduleProgramLayout();
             RestartWpfMarqueeAnimationIfVisible();
         };
+        OutputRoot.SizeChanged += (_, _) => ScheduleProgramLayout();
         Loaded += (_, _) => ScheduleProgramLayout();
         ContentRendered += (_, _) => ScheduleProgramLayout();
         StateChanged += (_, _) => ScheduleProgramLayout();
@@ -188,6 +189,43 @@ public partial class VideoWindow : Window
     /// </summary>
     public void RefreshProgramLayout() => ScheduleProgramLayout();
 
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        ScheduleProgramLayout();
+        SyncWebViewLayoutForCurrentDpi();
+    }
+
+    private void SyncWebViewLayoutForCurrentDpi()
+    {
+        try
+        {
+            if (KaraokeWebView.CoreWebView2 is not null)
+                KaraokeWebView.ZoomFactor = 1.0;
+            KaraokeWebView.InvalidateMeasure();
+            KaraokeWebView.InvalidateArrange();
+            KaraokeWebView.UpdateLayout();
+
+            if (KaraokeWebView.Visibility == Visibility.Visible && KaraokeWebView.Handle != IntPtr.Zero)
+            {
+                double canvasW = double.IsFinite(ProgramCanvas.ActualWidth) && ProgramCanvas.ActualWidth >= 2
+                    ? ProgramCanvas.ActualWidth
+                    : ProgramCanvas.Width;
+                double canvasH = double.IsFinite(ProgramCanvas.ActualHeight) && ProgramCanvas.ActualHeight >= 2
+                    ? ProgramCanvas.ActualHeight
+                    : ProgramCanvas.Height;
+                if (double.IsFinite(canvasW) && double.IsFinite(canvasH) && canvasW >= 2 && canvasH >= 2)
+                {
+                    var dpi = VisualTreeHelper.GetDpi(this);
+                    int targetW = Math.Max(2, (int)Math.Round(canvasW * Math.Max(0.5, dpi.DpiScaleX)));
+                    int targetH = Math.Max(2, (int)Math.Round(canvasH * Math.Max(0.5, dpi.DpiScaleY)));
+                    VideoPlayerService.EnsureChildHwndPixelSize(KaraokeWebView.Handle, targetW, targetH);
+                }
+            }
+        }
+        catch { /* WebView may not be initialized yet */ }
+    }
+
     private void ScheduleProgramLayout()
     {
         ApplyProgramLayout();
@@ -196,6 +234,12 @@ public partial class VideoWindow : Window
             System.Windows.Threading.DispatcherPriority.Loaded);
         Dispatcher.BeginInvoke(ApplyProgramLayout,
             System.Windows.Threading.DispatcherPriority.Render);
+        Dispatcher.BeginInvoke(() =>
+            {
+                ApplyProgramLayout();
+                SyncWebViewLayoutForCurrentDpi();
+            },
+            System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private bool _karaokeHiddenForOverlay;
@@ -748,37 +792,66 @@ public partial class VideoWindow : Window
         _resumeKaraokeAfterFreeze = false;
     }
 
+    internal static (double Width, double Height) ComputeProgramCanvasSize(
+        double availableWidth,
+        double availableHeight,
+        LedOutputProfile profile,
+        DpiScale dpi)
+    {
+        if (!double.IsFinite(availableWidth) || !double.IsFinite(availableHeight)
+            || availableWidth < 2 || availableHeight < 2)
+            return (double.NaN, double.NaN);
+
+        double canvasWidth = Math.Max(1, profile.CanvasWidth);
+        double canvasHeight = Math.Max(1, profile.CanvasHeight);
+
+        switch (profile.ScalingMode)
+        {
+            case LedScalingMode.Stretch:
+                return (availableWidth, availableHeight);
+            case LedScalingMode.PixelPerfect:
+                return (
+                    canvasWidth / Math.Max(0.5, dpi.DpiScaleX),
+                    canvasHeight / Math.Max(0.5, dpi.DpiScaleY));
+            default:
+                double scaleX = availableWidth / canvasWidth;
+                double scaleY = availableHeight / canvasHeight;
+                double scale = profile.ScalingMode == LedScalingMode.Fill
+                    ? Math.Max(scaleX, scaleY)
+                    : Math.Min(scaleX, scaleY);
+                double width = canvasWidth * scale;
+                double height = canvasHeight * scale;
+                if (profile.ScalingMode == LedScalingMode.Fit
+                    && Math.Abs(width - availableWidth) <= 2.0
+                    && Math.Abs(height - availableHeight) <= 2.0)
+                {
+                    return (availableWidth, availableHeight);
+                }
+                return (width, height);
+        }
+    }
+
     private void ApplyProgramLayout()
     {
         double availableWidth = OutputRoot.ActualWidth;
         double availableHeight = OutputRoot.ActualHeight;
         if (!double.IsFinite(availableWidth) || !double.IsFinite(availableHeight)
             || availableWidth < 2 || availableHeight < 2)
-            return;
-        double canvasWidth = Math.Max(1, _ledProfile.CanvasWidth);
-        double canvasHeight = Math.Max(1, _ledProfile.CanvasHeight);
-
-        switch (_ledProfile.ScalingMode)
         {
-            case LedScalingMode.Stretch:
-                ProgramCanvas.Width = availableWidth;
-                ProgramCanvas.Height = availableHeight;
-                break;
-            case LedScalingMode.PixelPerfect:
-                var dpi = VisualTreeHelper.GetDpi(this);
-                ProgramCanvas.Width = canvasWidth / dpi.DpiScaleX;
-                ProgramCanvas.Height = canvasHeight / dpi.DpiScaleY;
-                break;
-            default:
-                double scaleX = availableWidth / canvasWidth;
-                double scaleY = availableHeight / canvasHeight;
-                double scale = _ledProfile.ScalingMode == LedScalingMode.Fill
-                    ? Math.Max(scaleX, scaleY)
-                    : Math.Min(scaleX, scaleY);
-                ProgramCanvas.Width = canvasWidth * scale;
-                ProgramCanvas.Height = canvasHeight * scale;
-                break;
+            availableWidth = ActualWidth;
+            availableHeight = ActualHeight;
         }
+        if (!double.IsFinite(availableWidth) || !double.IsFinite(availableHeight)
+            || availableWidth < 2 || availableHeight < 2)
+            return;
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var (width, height) = ComputeProgramCanvasSize(availableWidth, availableHeight, _ledProfile, dpi);
+        if (!double.IsFinite(width) || !double.IsFinite(height))
+            return;
+
+        ProgramCanvas.Width = width;
+        ProgramCanvas.Height = height;
     }
 
     private static DrawingBrush CreateGridPatternBrush()

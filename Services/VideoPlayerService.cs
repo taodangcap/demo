@@ -904,7 +904,6 @@ public sealed class VideoPlayerService : IVideoPlayerService
         try
         {
             var bounds = screen.Bounds;
-            var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
             if (!forceFullscreen && screen.Primary && window is VideoWindow)
             {
                 PlaceWindowedOnScreen(window, screen, activate: false);
@@ -925,11 +924,12 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
             ClearOffscreenToolWindowStyles(hwnd, showInTaskbar: showInTaskbar);
-            // TOPMOST + full monitor bounds (tránh Maximized nhảy DPI)
-            SetWindowPos(hwnd, HWND_TOPMOST, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+            ApplyDpiAwareMonitorBounds(
+                window,
+                hwnd,
+                HWND_TOPMOST,
+                bounds,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-            if (window is VideoWindow fullscreenVideoWindow)
-                fullscreenVideoWindow.RefreshProgramLayout();
             // Force redraw after move — WebView đôi khi kẹt 1 frame đen
             try { window.InvalidateVisual(); } catch { /* ignore */ }
         }
@@ -973,24 +973,19 @@ public sealed class VideoPlayerService : IVideoPlayerService
                 SWP_NOSIZE | (activate ? 0u : SWP_NOACTIVATE));
 
             var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
-            int width = Math.Min((int)Math.Round(preferredWidth * dpi.DpiScaleX), (int)(area.Width * 0.8));
-            int height = Math.Min((int)Math.Round(preferredHeight * dpi.DpiScaleY), (int)(area.Height * 0.8));
+            double scaleX = Math.Max(0.5, dpi.DpiScaleX);
+            double scaleY = Math.Max(0.5, dpi.DpiScaleY);
+            int width = Math.Min((int)Math.Round(preferredWidth * scaleX), (int)(area.Width * 0.8));
+            int height = Math.Min((int)Math.Round(preferredHeight * scaleY), (int)(area.Height * 0.8));
             int left = area.Left + (area.Width - width) / 2;
             int top = area.Top + (area.Height - height) / 2;
 
-            window.Width = width / dpi.DpiScaleX;
-            window.Height = height / dpi.DpiScaleY;
-            window.Left = left / dpi.DpiScaleX;
-            window.Top = top / dpi.DpiScaleY;
-
             ClearOffscreenToolWindowStyles(hwnd, showInTaskbar: true);
-            SetWindowPos(
+            ApplyDpiAwareMonitorBounds(
+                window,
                 hwnd,
                 HWND_TOP,
-                left,
-                top,
-                width,
-                height,
+                new System.Drawing.Rectangle(left, top, width, height),
                 (activate ? 0u : SWP_NOACTIVATE) | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
 
             if (window.IsLoaded)
@@ -1001,8 +996,6 @@ public sealed class VideoPlayerService : IVideoPlayerService
                     window.Activate();
             }
 
-            if (window is VideoWindow windowedVideoWindow)
-                windowedVideoWindow.RefreshProgramLayout();
             try { window.InvalidateVisual(); } catch { /* ignore */ }
         }
         catch (Exception ex)
@@ -1027,24 +1020,58 @@ public sealed class VideoPlayerService : IVideoPlayerService
         var allBounds = Screen.AllScreens.Select(s => s.Bounds).ToArray();
         var anchor = ComputeOffscreenAnchorBounds(allBounds, widthPx, heightPx);
 
-        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
-        window.Width = widthPx / dpi.DpiScaleX;
-        window.Height = heightPx / dpi.DpiScaleY;
-        window.Left = anchor.Left / dpi.DpiScaleX;
-        window.Top = anchor.Top / dpi.DpiScaleY;
-
         // Keep 1x1px anchored on a display edge behind all windows/taskbar (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
         // so DWM keeps active 60fps surface composition alive instead of starving/blacking out -20000,-20000 windows.
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
         if (hwnd != IntPtr.Zero)
         {
             ApplyOffscreenToolWindowStyles(hwnd);
-            SetWindowPos(hwnd, HWND_BOTTOM, anchor.Left, anchor.Top, widthPx, heightPx,
+            ApplyDpiAwareMonitorBounds(
+                window,
+                hwnd,
+                HWND_BOTTOM,
+                new System.Drawing.Rectangle(anchor.Left, anchor.Top, widthPx, heightPx),
                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
+    }
 
-        if (window is VideoWindow offscreenVideoWindow)
-            offscreenVideoWindow.RefreshProgramLayout();
+    private static void ApplyDpiAwareMonitorBounds(
+        Window window,
+        IntPtr hwnd,
+        IntPtr zOrderInsertAfter,
+        System.Drawing.Rectangle boundsPx,
+        uint finalFlags)
+    {
+        // Anchor onto target monitor first so GetDpi(window) matches target monitor DPI on mixed-DPI displays.
+        SetWindowPos(
+            hwnd,
+            zOrderInsertAfter,
+            boundsPx.Left,
+            boundsPx.Top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE);
+
+        var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
+        double scaleX = Math.Max(0.5, dpi.DpiScaleX);
+        double scaleY = Math.Max(0.5, dpi.DpiScaleY);
+        window.Left = boundsPx.Left / scaleX;
+        window.Top = boundsPx.Top / scaleY;
+        window.Width = boundsPx.Width / scaleX;
+        window.Height = boundsPx.Height / scaleY;
+
+        SetWindowPos(
+            hwnd,
+            zOrderInsertAfter,
+            boundsPx.Left,
+            boundsPx.Top,
+            boundsPx.Width,
+            boundsPx.Height,
+            finalFlags);
+
+        try { window.UpdateLayout(); } catch { /* ignore */ }
+        if (window is VideoWindow videoWindow)
+            videoWindow.RefreshProgramLayout();
     }
 
     internal static System.Drawing.Rectangle ComputeOffscreenAnchorBounds(
@@ -1155,6 +1182,35 @@ public sealed class VideoPlayerService : IVideoPlayerService
     private struct NativeRect
     {
         public int Left, Top, Right, Bottom;
+    }
+
+    internal static void EnsureChildHwndPixelSize(IntPtr childHwnd, int targetWidthPx, int targetHeightPx)
+    {
+        if (childHwnd == IntPtr.Zero || targetWidthPx < 2 || targetHeightPx < 2)
+            return;
+
+        try
+        {
+            if (!GetClientRect(childHwnd, out var rc))
+                return;
+
+            int currentW = rc.Right - rc.Left;
+            int currentH = rc.Bottom - rc.Top;
+            if (Math.Abs(currentW - targetWidthPx) <= 2 && Math.Abs(currentH - targetHeightPx) <= 2)
+                return;
+
+            const uint swpNoSizeMove = 0x0002; // SWP_NOMOVE
+            const uint swpNoZOrder = 0x0004;   // SWP_NOZORDER
+            SetWindowPos(
+                childHwnd,
+                IntPtr.Zero,
+                0,
+                0,
+                targetWidthPx,
+                targetHeightPx,
+                swpNoSizeMove | swpNoZOrder | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+        catch { /* ignore native HWND sync failures during teardown */ }
     }
 
     [DllImport("user32.dll", SetLastError = true)]

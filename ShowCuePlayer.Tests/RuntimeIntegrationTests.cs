@@ -1836,6 +1836,61 @@ public sealed class RuntimeIntegrationTests
             "PauseKaraokeMedia and ResumeKaraokeMedia must NEVER post stop/pause/play messages back to KaraokeWebView (causes infinite stop <-> idle feedback loop).");
     }
 
+    [TestMethod]
+    public void VideoWindow_PlaceOffScreenThenPlaceOnScreenAndWindowed_FillsOutputCanvasFullScreen()
+    {
+        var primary = System.Windows.Forms.Screen.AllScreens[0];
+        Exception? staEx = null;
+
+        var thread = new System.Threading.Thread(() =>
+        {
+            ShowCuePlayer.Views.VideoWindow? win = null;
+            try
+            {
+                win = new ShowCuePlayer.Views.VideoWindow();
+                win.Show();
+                PumpCurrentDispatcher();
+
+                VideoPlayerService.PlaceOffScreen(win);
+                PumpCurrentDispatcher();
+
+                VideoPlayerService.PlaceOnScreen(win, primary, showInTaskbar: false, forceFullscreen: true);
+                PumpCurrentDispatcher();
+                win.UpdateLayout();
+
+                var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(win);
+                Assert.AreEqual(primary.Bounds.Width / dpi.DpiScaleX, win.Width, 2.0);
+                Assert.AreEqual(primary.Bounds.Height / dpi.DpiScaleY, win.Height, 2.0);
+                Assert.AreEqual(win.OutputRoot.ActualWidth, win.ProgramCanvas.Width, 1.0);
+                Assert.AreEqual(win.OutputRoot.ActualHeight, win.ProgramCanvas.Height, 1.0);
+
+                // Transition Windowed -> Fullscreen must never leave ProgramCanvas shrunk at windowed size
+                VideoPlayerService.PlaceWindowedOnScreen(win, primary, activate: false);
+                PumpCurrentDispatcher();
+                VideoPlayerService.PlaceOnScreen(win, primary, showInTaskbar: false, forceFullscreen: true);
+                PumpCurrentDispatcher();
+                win.UpdateLayout();
+
+                dpi = System.Windows.Media.VisualTreeHelper.GetDpi(win);
+                Assert.AreEqual(primary.Bounds.Width / dpi.DpiScaleX, win.Width, 2.0);
+                Assert.AreEqual(primary.Bounds.Height / dpi.DpiScaleY, win.Height, 2.0);
+                Assert.AreEqual(win.OutputRoot.ActualWidth, win.ProgramCanvas.Width, 1.0);
+                Assert.AreEqual(win.OutputRoot.ActualHeight, win.ProgramCanvas.Height, 1.0);
+            }
+            catch (Exception ex) { staEx = ex; }
+            finally
+            {
+                try { win?.Close(); } catch { }
+            }
+        });
+        thread.SetApartmentState(System.Threading.ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staEx is not null)
+            Assert.Fail($"STA VideoWindow fullscreen canvas test failed: {staEx}");
+    }
+
     private static void PumpCurrentDispatcher()
     {
         var frame = new System.Windows.Threading.DispatcherFrame();

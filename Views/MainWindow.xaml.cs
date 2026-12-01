@@ -215,18 +215,41 @@ public partial class MainWindow : Window
             KaraokeOnlyProgramDwmHost.UpdateThumbnailProperties();
     }
 
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        UpdateKaraokeProgramAspectRatio();
+        RefreshKaraokeOnlyProgramPreview();
+    }
+
     private void KaraokeOnlyProgramFrame_SizeChanged(object sender, SizeChangedEventArgs e)
         => UpdateKaraokeProgramAspectRatio();
+
+    internal static double ComputeProgramFrameHeight(double frameWidth, double windowHeight)
+    {
+        if (!double.IsFinite(frameWidth) || frameWidth <= 0)
+            return 180.0;
+
+        // Allow full 16:9 width fill (~223 DIPs) on standard screens while leaving Soundboard room on short laptops.
+        var maxAllowedHeight = double.IsFinite(windowHeight) && windowHeight > 0
+            ? Math.Clamp(windowHeight - 574.0, 148.0, 240.0)
+            : 240.0;
+
+        return Math.Min(frameWidth * 9.0 / 16.0, maxAllowedHeight);
+    }
 
     private void UpdateKaraokeProgramAspectRatio()
     {
         if (KaraokeOnlyProgramFrame.ActualWidth <= 0)
             return;
 
-        var targetHeight = Math.Min(KaraokeOnlyProgramFrame.ActualWidth * 9.0 / 16.0, 152.0);
+        var targetHeight = ComputeProgramFrameHeight(KaraokeOnlyProgramFrame.ActualWidth, ActualHeight);
         if (double.IsNaN(KaraokeOnlyProgramFrame.Height)
             || Math.Abs(KaraokeOnlyProgramFrame.Height - targetHeight) > 0.5)
             KaraokeOnlyProgramFrame.Height = targetHeight;
+
+        if (KaraokeOnlyProgramDwmHost.Visibility == Visibility.Visible)
+            KaraokeOnlyProgramDwmHost.UpdateThumbnailProperties();
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -2066,6 +2089,7 @@ public partial class MainWindow : Window
 
             // Bảo đảm cửa sổ đã tạo cũng nhận đúng màn hình sau khi WebView sẵn sàng.
             ViewModel.VideoPlayer.SetTargetScreen(screen, forceFullscreen: true);
+            RefreshKaraokeOnlyProgramPreviewAndSettledDpi();
             ViewModel.ProgramOutputModeText = $"{screenInfo?.ShortName ?? displayLabel} · FULLSCREEN";
             ViewModel.RefreshKaraokeStatusUi();
             SyncTvFullscreenStateToOperatorWebView();
@@ -2101,10 +2125,19 @@ public partial class MainWindow : Window
             ViewModel.VideoPlayer.EnsureOutputArmed();
         }
         ViewModel.VideoPlayer.SetWindowedOutput(true, target.Screen);
+        RefreshKaraokeOnlyProgramPreviewAndSettledDpi();
         ViewModel.ProgramOutputModeText = $"{target.ShortName} · WINDOW";
         ViewModel.RefreshKaraokeStatusUi();
         SyncTvFullscreenStateToOperatorWebView();
         ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {target.DisplayName} · CỬA SỔ";
+    }
+
+    private void RefreshKaraokeOnlyProgramPreviewAndSettledDpi()
+    {
+        RefreshKaraokeOnlyProgramPreview();
+        Dispatcher.BeginInvoke(
+            RefreshKaraokeOnlyProgramPreview,
+            System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     private void BtnProgramOutputOff_Click(object sender, RoutedEventArgs e)

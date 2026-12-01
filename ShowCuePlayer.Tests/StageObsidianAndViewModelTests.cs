@@ -12,6 +12,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Packaging;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -360,6 +361,68 @@ public sealed class StageObsidianAndViewModelTests
 
         if (staEx is not null)
             Assert.Fail($"MainViewModel STA test failed: {staEx}");
+    }
+
+    [TestMethod]
+    public void VideoWindow_ComputeProgramCanvasSize_FillsFull16By9AndPreservesLedModes()
+    {
+        var fullHd = LedOutputProfile.CreatePresets().First(p => p.Id == "full-hd");
+        var hd = LedOutputProfile.CreatePresets().First(p => p.Id == "hd");
+        var ledWide = LedOutputProfile.CreatePresets().First(p => p.Id == "led-wide");
+
+        // 150% DPI 1080p logical size (1280x720) fills edge-to-edge
+        var scaled150 = Views.VideoWindow.ComputeProgramCanvasSize(1280, 720, fullHd, new DpiScale(1.5, 1.5));
+        Assert.AreEqual(1280.0, scaled150.Width, 0.01);
+        Assert.AreEqual(720.0, scaled150.Height, 0.01);
+
+        // Near-16:9 1366x768 snaps edge-to-edge instead of leaving a 1px sliver
+        var laptop1366 = Views.VideoWindow.ComputeProgramCanvasSize(1366, 768, fullHd, new DpiScale(1.0, 1.0));
+        Assert.AreEqual(1366.0, laptop1366.Width, 0.01);
+        Assert.AreEqual(768.0, laptop1366.Height, 0.01);
+
+        // Stretch fills arbitrary non-16:9 panels
+        var stretched = Views.VideoWindow.ComputeProgramCanvasSize(
+            1920,
+            1200,
+            LedOutputProfile.CreateCustom("Stretch", 1920, 1080, LedScalingMode.Stretch),
+            new DpiScale(1.0, 1.0));
+        Assert.AreEqual(1920.0, stretched.Width, 0.01);
+        Assert.AreEqual(1200.0, stretched.Height, 0.01);
+
+        // PixelPerfect divides physical canvas dimensions by monitor DPI
+        var pixelPerfect = Views.VideoWindow.ComputeProgramCanvasSize(
+            1920,
+            1080,
+            LedOutputProfile.CreateCustom("1:1 HD", hd.CanvasWidth, hd.CanvasHeight, LedScalingMode.PixelPerfect),
+            new DpiScale(1.5, 1.5));
+        Assert.AreEqual(1280.0 / 1.5, pixelPerfect.Width, 0.01);
+        Assert.AreEqual(720.0 / 1.5, pixelPerfect.Height, 0.01);
+
+        // Non-16:9 LED wide profile (3:1, e.g. 2880x960) stays letterboxed inside 16:9 (1920x640)
+        var wide = Views.VideoWindow.ComputeProgramCanvasSize(1920, 1080, ledWide, new DpiScale(1.0, 1.0));
+        double expectedWideHeight = 1920.0 * ledWide.CanvasHeight / ledWide.CanvasWidth;
+        Assert.IsTrue(expectedWideHeight < 1080.0);
+        Assert.AreEqual(1920.0, wide.Width, 0.01);
+        Assert.AreEqual(expectedWideHeight, wide.Height, 0.01);
+    }
+
+    [TestMethod]
+    public void MainWindow_ComputeProgramFrameHeight_UsesFull16By9WithoutCramped152Cap()
+    {
+        // Standard 1080p desktop (~396 DIP preview width) uses full 16:9 (~222.75 DIPs), not clamped to 152.
+        var desktop1080 = MainWindow.ComputeProgramFrameHeight(396.0, 1032.0);
+        Assert.AreEqual(396.0 * 9.0 / 16.0, desktop1080, 0.01);
+
+        // 1080p @ 125% DPI (864 DIP tall window) still fits full 16:9 cleanly.
+        var laptop125 = MainWindow.ComputeProgramFrameHeight(396.0, 864.0);
+        Assert.AreEqual(396.0 * 9.0 / 16.0, laptop125, 0.01);
+
+        // Compact 720 DIP tall windows cap safely to protect Soundboard vertical space.
+        var compact720 = MainWindow.ComputeProgramFrameHeight(396.0, 720.0);
+        Assert.AreEqual(148.0, compact720, 0.01);
+
+        // Invalid widths fall back safely.
+        Assert.AreEqual(180.0, MainWindow.ComputeProgramFrameHeight(0.0, 1000.0), 0.01);
     }
 
     private static string FindDemoRootDirectory()

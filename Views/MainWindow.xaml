@@ -419,7 +419,7 @@
 
                         <!-- Pure Black 16:9 Program Frame (Wave 1 DWM + Capture Fallback preserved) -->
                         <Grid x:Name="KaraokeOnlyProgramFrame" Grid.Row="1"
-                              Background="#000000" ClipToBounds="True" MaxHeight="152"
+                              Background="#000000" ClipToBounds="True" MaxHeight="240"
                               SizeChanged="KaraokeOnlyProgramFrame_SizeChanged">
                             <helpers:DwmThumbnailHost x:Name="KaraokeOnlyProgramDwmHost"
                                                       HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
