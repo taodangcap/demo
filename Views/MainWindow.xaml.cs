@@ -496,33 +496,6 @@ public partial class MainWindow : Window
         var core = webView.CoreWebView2;
         await core.AddScriptToExecuteOnDocumentCreatedAsync(
             """
-            (async function () {
-              try {
-                if (window.self !== window.top) return;
-                if (!location.hostname.includes('huy.sale')) return;
-                if (sessionStorage.getItem('__scpCacheResetV3')) return;
-                sessionStorage.setItem('__scpCacheResetV3', '1');
-                let changed = false;
-                if ('serviceWorker' in navigator) {
-                  const registrations = await navigator.serviceWorker.getRegistrations();
-                  for (const registration of registrations) {
-                    changed = (await registration.unregister()) || changed;
-                  }
-                }
-                if ('caches' in window) {
-                  const keys = await caches.keys();
-                  for (const key of keys) changed = (await caches.delete(key)) || changed;
-                }
-                if (changed) {
-                  const url = new URL(location.href);
-                  url.searchParams.set('_scp', Date.now().toString());
-                  location.replace(url.toString());
-                }
-              } catch (_) {}
-            })();
-            """);
-        await core.AddScriptToExecuteOnDocumentCreatedAsync(
-            """
             (function () {
               if (window.self !== window.top) return;
               if (window.__scpEscHook) return;

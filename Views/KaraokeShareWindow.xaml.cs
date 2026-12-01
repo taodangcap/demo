@@ -96,7 +96,7 @@ public partial class KaraokeShareWindow : Window
         }
         else
         {
-            ServerStatusText.Text = "Đang dùng máy chủ ngoài (huy.sale)";
+            ServerStatusText.Text = "Máy chủ nội bộ chưa khởi động";
             ServerStatusBadge.Background = new SolidColorBrush(Color.FromRgb(0x29, 0x24, 0x16));
             ServerStatusBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(0x6E, 0x57, 0x23));
             ServerStatusText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xD5, 0x4F));

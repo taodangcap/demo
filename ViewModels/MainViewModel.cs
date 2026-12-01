@@ -168,7 +168,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _karaokeDefaultPassword = "1234";
     [ObservableProperty] private string _karaokeSessionPassword = "1234";
     [ObservableProperty] private bool _isUsingDefaultSession = true;
-    [ObservableProperty] private string _karaokeRemoteUrl = "https://huy.sale/remote?session=";
+    [ObservableProperty] private string _karaokeRemoteUrl = "http://127.0.0.1:19191/remote?session=";
     /// <summary>LAN-reachable guest remote URL when embedded server is active.</summary>
     [ObservableProperty] private string _karaokeShareUrl = string.Empty;
     private readonly SemaphoreSlim _embeddedServerGate = new(1, 1);
@@ -177,7 +177,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _keepAwakeHeld;
 
     /// <summary>OUTPUT master player URL (registers remote session).</summary>
-    [ObservableProperty] private string _karaokePlayerUrl = "https://huy.sale/player";
+    [ObservableProperty] private string _karaokePlayerUrl = "http://127.0.0.1:19191/player";
     [ObservableProperty] private int _connectedRemoteCount;
     public bool AllowLanRemoteAccess => Settings.Current.AllowLanRemoteAccess;
     public bool IsLanServerListening => _localServer.IsRunning && _localServer.AllowLanAccess;
@@ -1606,17 +1606,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void RebuildKaraokeUrls(bool commitToHub = false)
     {
-        bool useLocal = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning;
-        var baseRemote = useLocal
-            ? $"{_localServer.LocalBaseUrl}/remote?session="
-            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokeRemoteBaseUrl)
-                ? "https://huy.sale/remote?session="
-                : Settings.Current.KaraokeRemoteBaseUrl);
-        var playerBase = useLocal
-            ? $"{_localServer.LocalBaseUrl}/player"
-            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokePlayerUrl)
-                ? "https://huy.sale/player"
-                : Settings.Current.KaraokePlayerUrl.Trim());
+        var fallbackPort = Settings.Current.EmbeddedKaraokePort is > 0 and <= 65535
+            ? Settings.Current.EmbeddedKaraokePort
+            : 19191;
+        var localBase = _localServer.IsRunning && !string.IsNullOrWhiteSpace(_localServer.LocalBaseUrl)
+            ? _localServer.LocalBaseUrl.TrimEnd('/')
+            : $"http://127.0.0.1:{fallbackPort}";
+        bool useLocal = _localServer.IsRunning;
+        var baseRemote = $"{localBase}/remote?session=";
+        var playerBase = $"{localBase}/player";
 
         var session = (KaraokeSessionId ?? string.Empty).Trim();
         // Cho phép dán full URL remote — tách session

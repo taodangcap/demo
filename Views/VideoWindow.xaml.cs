@@ -999,15 +999,6 @@ public partial class VideoWindow : Window
             await core.AddScriptToExecuteOnDocumentCreatedAsync(
                 "(function(){" +
                 "if(window.self !== window.top) return;" +
-                "(async function(){try{" +
-                "if(!location.hostname.includes('huy.sale'))return;" +
-                "if(sessionStorage.getItem('__scpCacheResetV3'))return;" +
-                "sessionStorage.setItem('__scpCacheResetV3','1');let changed=false;" +
-                "if('serviceWorker' in navigator){let regs=await navigator.serviceWorker.getRegistrations();" +
-                "for(let r of regs){changed=(await r.unregister())||changed;}}" +
-                "if('caches' in window){let keys=await caches.keys();for(let k of keys){changed=(await caches.delete(k))||changed;}}" +
-                "if(changed){let u=new URL(location.href);u.searchParams.set('_scp',Date.now().toString());location.replace(u.toString());}" +
-                "}catch(_){}})();" +
                 "if(!window.__scpEscHook){window.__scpEscHook=true;window.addEventListener('keydown',function(e){" +
                 "if(e.key!=='Escape')return;e.preventDefault();e.stopPropagation();" +
                 "try{if(window.chrome&&window.chrome.webview)window.chrome.webview.postMessage('ESC');}catch(_){}},true);}" +
@@ -2373,6 +2364,28 @@ public partial class VideoWindow : Window
 
                 var v = document.querySelector('video.html5-main-video');
                 if (!v) return;
+
+                // Override YouTube JS inline sizing so video ALWAYS fills 100vw x 100vh edge-to-edge.
+                try {
+                  if (mp) {
+                    mp.style.setProperty('position', 'fixed', 'important');
+                    mp.style.setProperty('inset', '0', 'important');
+                    mp.style.setProperty('width', '100vw', 'important');
+                    mp.style.setProperty('height', '100vh', 'important');
+                    mp.style.setProperty('max-width', 'none', 'important');
+                    mp.style.setProperty('max-height', 'none', 'important');
+                    mp.style.setProperty('z-index', '2147483000', 'important');
+                  }
+                  v.style.setProperty('position', 'fixed', 'important');
+                  v.style.setProperty('inset', '0', 'important');
+                  v.style.setProperty('left', '0', 'important');
+                  v.style.setProperty('top', '0', 'important');
+                  v.style.setProperty('width', '100vw', 'important');
+                  v.style.setProperty('height', '100vh', 'important');
+                  v.style.setProperty('max-width', 'none', 'important');
+                  v.style.setProperty('max-height', 'none', 'important');
+                  v.style.setProperty('object-fit', 'contain', 'important');
+                } catch (_) {}
 
                 // Keep MC Talkover / Mute / Master volume enforced even when YouTube restores its saved volume.
                 window.__scpWatchApplyAudio();

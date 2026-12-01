@@ -50,7 +50,7 @@ public class AppSettings
     public LedScalingMode LedCustomScalingMode { get; set; } = LedScalingMode.Fit;
     public string EmergencySafeSceneImagePath { get; set; } = string.Empty;
 
-    // Karaoke (embedded self-hosted or huy.sale)
+    // Karaoke (embedded self-hosted local server)
     public bool UseEmbeddedKaraokeServer { get; set; } = true;
     public int EmbeddedKaraokePort { get; set; } = 19191;
     /// <summary>False (mặc định): chỉ máy chủ 127.0.0.1 điều khiển, khóa khách trên Wi-Fi.</summary>
@@ -105,8 +105,8 @@ public class AppSettings
     public string KaraokeDefaultPassword { get; set; } = "1234";
     public string KaraokeSessionPassword { get; set; } = "1234";
     public bool KaraokeUseDefaultSession { get; set; } = true;
-    public string KaraokeRemoteBaseUrl { get; set; } = "https://huy.sale/remote?session=";
-    public string KaraokePlayerUrl { get; set; } = "https://huy.sale/player";
+    public string KaraokeRemoteBaseUrl { get; set; } = "http://127.0.0.1:19191/remote?session=";
+    public string KaraokePlayerUrl { get; set; } = "http://127.0.0.1:19191/player";
     /// <summary>Remote WebView layout: phone | pc</summary>
     public string KaraokeRemoteUiMode { get; set; } = "phone";
     /// <summary>Automatically advance to the next queued karaoke song.</summary>
