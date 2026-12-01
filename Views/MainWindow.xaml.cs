@@ -1842,7 +1842,8 @@ public partial class MainWindow : Window
 
             if (!outputWindow.IsVisible)
                 outputWindow.Show();
-            Activate();
+            if (!ViewModel.VideoPlayer.IsWindowedOutput)
+                Activate();
 
             // Master phải tải thành công trước khi trạng thái được chuyển sang ON/LIVE.
             if (!await NavigateKaraokePlayerFromVmAsync(outputWindow, outputVersion))
@@ -2446,11 +2447,9 @@ public partial class MainWindow : Window
         if (ViewModel is null) return;
         try
         {
-            // Mở cửa sổ thu nhỏ ngay trên màn hình mà người vận hành đang mở app
-            var appScreen = System.Windows.Forms.Screen.FromHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
-            var target = ViewModel.VideoScreens.FirstOrDefault(s => s.Screen?.DeviceName == appScreen.DeviceName)
-                ?? ViewModel.VideoScreens.FirstOrDefault(s => s.IsPrimary)
-                ?? ViewModel.VideoScreens.FirstOrDefault();
+            // Nút CỬA SỔ luôn mở khung chiếu kèm tab taskbar lên Màn 1 (Primary).
+            var target = ViewModel.VideoScreens.FirstOrDefault(s => s.IsPrimary)
+                ?? ViewModel.VideoScreens.OrderBy(s => s.Index).FirstOrDefault();
             await OpenProgramWindowedAsync(target);
         }
         catch

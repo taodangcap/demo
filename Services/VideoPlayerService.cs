@@ -246,7 +246,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
         if (_videoWindow != null && _videoWindow.IsLoaded && _isOutputArmed)
         {
             if (windowed)
-                RunOnUi(() => PlaceWindowedOnScreen(_videoWindow, _targetScreen ?? GetPrimaryScreen()));
+                RunOnUi(() => PlaceWindowedOnScreen(_videoWindow, _targetScreen ?? GetPrimaryScreen(), activate: true));
             else
             {
                 var target = _targetScreen ?? GetPrimaryScreen();
@@ -766,14 +766,14 @@ public sealed class VideoPlayerService : IVideoPlayerService
         EnsureWindowCreated();
         
         var mainVm = System.Windows.Application.Current.MainWindow?.DataContext as ViewModels.MainViewModel;
-        if (_isPreviewOnlyOutput || (mainVm != null && !mainVm.IsVideoOutputEnabled))
+        if (_isPreviewOnlyOutput || (!_isWindowedOutput && !_forceFullscreen && mainVm != null && !mainVm.IsVideoOutputEnabled))
         {
             PlaceOffScreen(_videoWindow!);
         }
         else
         {
             if (_isWindowedOutput)
-                PlaceWindowedOnScreen(_videoWindow!, _targetScreen ?? GetPrimaryScreen());
+                PlaceWindowedOnScreen(_videoWindow!, _targetScreen ?? GetPrimaryScreen(), activate: true);
             else
             {
                 var target = _targetScreen ?? GetPrimaryScreen();
@@ -783,8 +783,11 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
         _videoWindow!.ShowStandby();
         _videoWindow.Show();
-        // Keep keyboard focus on control window
-        System.Windows.Application.Current.MainWindow?.Activate();
+        if (_isWindowedOutput)
+            _videoWindow.Activate();
+        else
+            // Keep keyboard focus on control window
+            System.Windows.Application.Current.MainWindow?.Activate();
 
         _isOutputArmed = true;
         _isPlaying = false;
@@ -904,21 +907,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
             if (!forceFullscreen && screen.Primary && window is VideoWindow)
             {
-                window.Topmost = false;
-                window.WindowStyle = WindowStyle.SingleBorderWindow;
-                window.ResizeMode = ResizeMode.CanResize;
-                window.ShowInTaskbar = showInTaskbar;
-                window.ShowActivated = true;
-                window.WindowState = WindowState.Normal;
-                int widthPx = Math.Min((int)Math.Round(960 * dpi.DpiScaleX), (int)Math.Round(bounds.Width * 0.8));
-                int heightPx = Math.Min((int)Math.Round(540 * dpi.DpiScaleY), (int)Math.Round(bounds.Height * 0.8));
-                int leftPx = bounds.Left + (bounds.Width - widthPx) / 2;
-                int topPx = bounds.Top + (bounds.Height - heightPx) / 2;
-                var primaryHwnd = new WindowInteropHelper(window).EnsureHandle();
-                ClearOffscreenToolWindowStyles(primaryHwnd);
-                SetWindowPos(primaryHwnd, IntPtr.Zero, leftPx, topPx, widthPx, heightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-                if (window is VideoWindow primaryVideoWindow)
-                    primaryVideoWindow.RefreshProgramLayout();
+                PlaceWindowedOnScreen(window, screen, activate: false);
                 return;
             }
 
@@ -935,7 +924,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             window.SnapsToDevicePixels = true;
 
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
-            ClearOffscreenToolWindowStyles(hwnd);
+            ClearOffscreenToolWindowStyles(hwnd, showInTaskbar: showInTaskbar);
             // TOPMOST + full monitor bounds (tránh Maximized nhảy DPI)
             SetWindowPos(hwnd, HWND_TOPMOST, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
@@ -950,30 +939,71 @@ public sealed class VideoPlayerService : IVideoPlayerService
         }
     }
 
-    public static void PlaceWindowedOnScreen(Window window, Screen screen, int preferredWidth = 960, int preferredHeight = 540)
+    public static void PlaceWindowedOnScreen(
+        Window window,
+        Screen screen,
+        int preferredWidth = 960,
+        int preferredHeight = 540,
+        bool activate = true)
     {
         if (window == null || screen == null)
             return;
 
         try
         {
+            window.WindowState = WindowState.Normal;
+            window.Topmost = false;
+            window.WindowStyle = WindowStyle.SingleBorderWindow;
+            window.ResizeMode = ResizeMode.CanResize;
+            window.ShowInTaskbar = true;
+            window.ShowActivated = activate;
+
+            var hwnd = new WindowInteropHelper(window).EnsureHandle();
+            ClearOffscreenToolWindowStyles(hwnd, showInTaskbar: true);
+
             var area = screen.WorkingArea;
+            // Move onto the target monitor first so GetDpi(window) reflects target monitor DPI on mixed-DPI systems.
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                area.Left,
+                area.Top,
+                0,
+                0,
+                SWP_NOSIZE | (activate ? 0u : SWP_NOACTIVATE));
+
             var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
             int width = Math.Min((int)Math.Round(preferredWidth * dpi.DpiScaleX), (int)(area.Width * 0.8));
             int height = Math.Min((int)Math.Round(preferredHeight * dpi.DpiScaleY), (int)(area.Height * 0.8));
             int left = area.Left + (area.Width - width) / 2;
             int top = area.Top + (area.Height - height) / 2;
 
-            window.Topmost = false;
-            window.WindowState = WindowState.Normal;
-            window.WindowStyle = WindowStyle.SingleBorderWindow;
-            window.ResizeMode = ResizeMode.CanResize;
-            window.ShowInTaskbar = false;
-            var hwnd = new WindowInteropHelper(window).EnsureHandle();
-            ClearOffscreenToolWindowStyles(hwnd);
-            SetWindowPos(hwnd, HWND_NOTOPMOST, left, top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            window.Width = width / dpi.DpiScaleX;
+            window.Height = height / dpi.DpiScaleY;
+            window.Left = left / dpi.DpiScaleX;
+            window.Top = top / dpi.DpiScaleY;
+
+            ClearOffscreenToolWindowStyles(hwnd, showInTaskbar: true);
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                left,
+                top,
+                width,
+                height,
+                (activate ? 0u : SWP_NOACTIVATE) | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+
+            if (window.IsLoaded)
+            {
+                if (!window.IsVisible)
+                    window.Show();
+                if (activate)
+                    window.Activate();
+            }
+
             if (window is VideoWindow windowedVideoWindow)
                 windowedVideoWindow.RefreshProgramLayout();
+            try { window.InvalidateVisual(); } catch { /* ignore */ }
         }
         catch (Exception ex)
         {
@@ -1071,27 +1101,30 @@ public sealed class VideoPlayerService : IVideoPlayerService
     {
         if (hwnd == IntPtr.Zero) return;
         var exStyle = GetWindowLongPtrCompat(hwnd).ToInt64();
-        var updated = exStyle | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        var updated = (exStyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
         if (updated != exStyle)
             SetWindowLongPtrCompat(hwnd, new IntPtr(updated));
     }
 
-    private static void ClearOffscreenToolWindowStyles(IntPtr hwnd)
+    private static void ClearOffscreenToolWindowStyles(IntPtr hwnd, bool showInTaskbar = false)
     {
         if (hwnd == IntPtr.Zero) return;
         var exStyle = GetWindowLongPtrCompat(hwnd).ToInt64();
         var updated = exStyle & ~(WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        updated = showInTaskbar ? (updated | WS_EX_APPWINDOW) : (updated & ~WS_EX_APPWINDOW);
         if (updated != exStyle)
             SetWindowLongPtrCompat(hwnd, new IntPtr(updated));
     }
 
+    private static readonly IntPtr HWND_TOP = IntPtr.Zero;
     private static readonly IntPtr HWND_TOPMOST = new(-1);
-    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
     private static readonly IntPtr HWND_BOTTOM = new(1);
     private const int GWL_EXSTYLE = -20;
     private const long WS_EX_TRANSPARENT = 0x00000020L;
     private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_APPWINDOW = 0x00040000L;
     private const long WS_EX_NOACTIVATE = 0x08000000L;
+    private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;

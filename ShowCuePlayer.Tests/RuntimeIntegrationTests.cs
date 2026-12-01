@@ -694,16 +694,43 @@ public sealed class RuntimeIntegrationTests
                     vpSvc.OutputWindow.PlayerWebView.Visibility = System.Windows.Visibility.Visible;
                     Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
 
-                    // Pop out to Windowed mode ("CỬA SỔ")
+                    // Pop out to Windowed mode ("CỬA SỔ") -> must show taskbar tab & stay inside Màn 1 working area
+                    var winHwnd = new System.Windows.Interop.WindowInteropHelper(vpSvc.OutputWindow).Handle;
+                    const int GWL_EXSTYLE = -20;
+                    const long WS_EX_TRANSPARENT = 0x00000020L;
+                    const long WS_EX_TOOLWINDOW = 0x00000080L;
+                    const long WS_EX_APPWINDOW = 0x00040000L;
+                    const long WS_EX_NOACTIVATE = 0x08000000L;
+
+                    Assert.IsFalse(vpSvc.OutputWindow.ShowInTaskbar, "Preview offscreen window must stay off the taskbar.");
+                    var offscreenStyle = GetTestWindowExStyle(winHwnd, GWL_EXSTYLE);
+                    Assert.IsTrue((offscreenStyle & WS_EX_TOOLWINDOW) != 0, "Preview offscreen window should have WS_EX_TOOLWINDOW.");
+                    Assert.IsTrue((offscreenStyle & WS_EX_APPWINDOW) == 0, "Preview offscreen window must not have WS_EX_APPWINDOW.");
+
                     vpSvc.SetWindowedOutput(true, primaryScreen);
                     Assert.IsTrue(vpSvc.IsWindowedOutput);
                     Assert.IsFalse(vpSvc.IsPreviewOnlyOutput);
+                    Assert.IsTrue(vpSvc.OutputWindow.ShowInTaskbar, "CỬA SỔ mode must show a taskbar tab on Screen 1.");
                     Assert.AreEqual(System.Windows.WindowStyle.SingleBorderWindow, vpSvc.OutputWindow.WindowStyle);
-                    var winHwnd = new System.Windows.Interop.WindowInteropHelper(vpSvc.OutputWindow).Handle;
+                    Assert.AreEqual(System.Windows.ResizeMode.CanResize, vpSvc.OutputWindow.ResizeMode);
+                    Assert.AreEqual(System.Windows.WindowState.Normal, vpSvc.OutputWindow.WindowState);
+                    var windowedStyle = GetTestWindowExStyle(winHwnd, GWL_EXSTYLE);
+                    Assert.IsTrue((windowedStyle & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)) == 0,
+                        $"Windowed mode must clear offscreen styles, got exStyle=0x{windowedStyle:X}.");
+                    Assert.IsTrue((windowedStyle & WS_EX_APPWINDOW) != 0,
+                        $"Windowed mode must apply WS_EX_APPWINDOW for Screen 1 taskbar tab, got exStyle=0x{windowedStyle:X}.");
                     Assert.IsTrue(GetWindowRect(winHwnd, out var onScreenRect));
-                    Assert.IsTrue(onScreenRect.Left > -5000, $"Expected windowed output on-screen, got Left={onScreenRect.Left}");
+                    var area = primaryScreen.WorkingArea;
+                    Assert.IsTrue(onScreenRect.Left >= area.Left && onScreenRect.Top >= area.Top,
+                        $"Expected windowed output inside WorkingArea ({area}), got ({onScreenRect.Left},{onScreenRect.Top}).");
 
-                    // Simulate user clicking X on the windowed output
+                    // Minimizing and re-clicking CỬA SỔ restores cleanly to Normal
+                    vpSvc.OutputWindow.WindowState = System.Windows.WindowState.Minimized;
+                    vpSvc.SetWindowedOutput(true, primaryScreen);
+                    Assert.AreEqual(System.Windows.WindowState.Normal, vpSvc.OutputWindow.WindowState);
+                    Assert.IsTrue(vpSvc.OutputWindow.ShowInTaskbar);
+
+                    // Simulate user clicking X on the windowed output -> hides back to offscreen preview without taskbar tab
                     vpSvc.OutputWindow.Close();
                     PumpCurrentDispatcher();
                     Assert.IsNotNull(vpSvc.OutputWindow, "Clicking X during Karaoke must NOT null out OutputWindow.");
@@ -711,8 +738,12 @@ public sealed class RuntimeIntegrationTests
                     Assert.IsTrue(vpSvc.IsOutputArmed, "Clicking X during Karaoke must keep output armed.");
                     Assert.IsTrue(vpSvc.IsPreviewOnlyOutput, "Clicking X during Karaoke must hide back to PROGRAM preview.");
                     Assert.IsFalse(vpSvc.IsWindowedOutput);
+                    Assert.IsFalse(vpSvc.OutputWindow.ShowInTaskbar, "Returning to Preview must remove the taskbar tab.");
                     Assert.AreEqual(System.Windows.WindowStyle.None, vpSvc.OutputWindow.WindowStyle);
                     Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
+                    var restoredPreviewStyle = GetTestWindowExStyle(winHwnd, GWL_EXSTYLE);
+                    Assert.IsTrue((restoredPreviewStyle & WS_EX_TOOLWINDOW) != 0);
+                    Assert.IsTrue((restoredPreviewStyle & WS_EX_APPWINDOW) == 0);
                     Assert.IsTrue(GetWindowRect(winHwnd, out var offScreenRect));
                     var primaryAnchor = VideoPlayerService.ComputeOffscreenAnchorBounds(
                         System.Windows.Forms.Screen.AllScreens.Select(s => s.Bounds).ToArray(),
@@ -1819,4 +1850,13 @@ public sealed class RuntimeIntegrationTests
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out TestNativeRect lpRect);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetTestWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetTestWindowLong32(IntPtr hWnd, int nIndex);
+
+    private static long GetTestWindowExStyle(IntPtr hwnd, int nIndex)
+        => (IntPtr.Size == 8 ? GetTestWindowLongPtr64(hwnd, nIndex) : new IntPtr(GetTestWindowLong32(hwnd, nIndex))).ToInt64();
 }

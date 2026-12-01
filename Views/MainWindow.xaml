@@ -750,7 +750,7 @@
                                 <Button Grid.Column="1" Content="CỬA SỔ" Height="34" Margin="0,0,4,0"
                                         Focusable="False"
                                         Click="BtnProgramScreen1Window_Click"
-                                        ToolTip="Mở Program dạng cửa sổ thu nhỏ trên màn điều khiển">
+                                        ToolTip="Mở Program dạng cửa sổ kèm tab trên taskbar Màn 1">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
                                             <Style.Triggers>
