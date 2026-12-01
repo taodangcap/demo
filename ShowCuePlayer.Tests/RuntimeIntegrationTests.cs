@@ -1192,7 +1192,7 @@ public sealed class RuntimeIntegrationTests
     public void AppSettings_WatchModeGuestModeAndBanner_DefaultsAndValidation()
     {
         var settings = new ShowCuePlayer.Models.AppSettings();
-        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.IsTrue(settings.ShowUpNextBannerOnTv);
         Assert.IsTrue(settings.GuestModeRestrictControls);
         Assert.AreEqual(3, settings.GuestMaxQueuedSongs);
@@ -1200,13 +1200,13 @@ public sealed class RuntimeIntegrationTests
         settings.YouTubePlaybackMode = "invalid-mode";
         settings.GuestMaxQueuedSongs = -5;
         settings.Validate();
-        Assert.AreEqual("Fallback", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.AreEqual(0, settings.GuestMaxQueuedSongs);
 
         settings.YouTubePlaybackMode = "watch";
         settings.GuestMaxQueuedSongs = 99;
         settings.Validate();
-        Assert.AreEqual("Watch", settings.YouTubePlaybackMode);
+        Assert.AreEqual("Embed", settings.YouTubePlaybackMode);
         Assert.AreEqual(20, settings.GuestMaxQueuedSongs);
     }
 
@@ -1228,7 +1228,7 @@ public sealed class RuntimeIntegrationTests
         settingsService.Current.GuestModeRestrictControls = true;
         settingsService.Current.GuestMaxQueuedSongs = 2;
         settingsService.Current.ShowUpNextBannerOnTv = true;
-        settingsService.Current.YouTubePlaybackMode = "Watch";
+        settingsService.Current.YouTubePlaybackMode = "Embed";
 
         var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
         using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
@@ -1258,7 +1258,7 @@ public sealed class RuntimeIntegrationTests
             }
             using (var idleCfg = System.Text.Json.JsonDocument.Parse(await http.GetStringAsync("/api/stage/idle-config", cts.Token)))
             {
-                Assert.AreEqual("Watch", idleCfg.RootElement.GetProperty("youtubePlaybackMode").GetString());
+                Assert.AreEqual("Embed", idleCfg.RootElement.GetProperty("youtubePlaybackMode").GetString());
                 Assert.IsTrue(idleCfg.RootElement.GetProperty("showUpNextBanner").GetBoolean());
             }
 
@@ -1497,7 +1497,7 @@ public sealed class RuntimeIntegrationTests
         {
             await stSvc.LoadAsync();
             var vm = new ShowCuePlayer.ViewModels.SettingsViewModel(stSvc, audio);
-            Assert.AreEqual("Fallback", vm.YouTubePlaybackMode);
+            Assert.AreEqual("Embed", vm.YouTubePlaybackMode);
             Assert.IsTrue(vm.IsExtensionIdle);
             vm.IsExtensionBusy = true;
             Assert.IsFalse(vm.IsExtensionIdle);
@@ -1505,7 +1505,9 @@ public sealed class RuntimeIntegrationTests
             Assert.IsTrue(vm.IsExtensionIdle);
 
             await vm.SaveCommand.ExecuteAsync(null);
-            Assert.AreEqual("Fallback", stSvc.Current.YouTubePlaybackMode);
+            Assert.AreEqual("Embed", stSvc.Current.YouTubePlaybackMode);
+            StringAssert.Contains(ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs, "--force-color-profile=srgb");
+            Assert.IsFalse(ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs.Contains("--enable-zero-copy", StringComparison.OrdinalIgnoreCase));
         }
         finally
         {

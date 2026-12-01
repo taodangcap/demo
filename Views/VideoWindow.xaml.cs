@@ -1018,8 +1018,6 @@ public partial class VideoWindow : Window
                 "})();");
             _karaokeHooksInstalled = true;
             await ApplyKaraokeAutoNextAsync();
-            // Pre-warm YouTubeWatchWebView in background so the very first Watch Mode song has 0ms WebView2 cold-start delay.
-            _ = PrewarmYouTubeWatchAsync();
         }
         catch (ObjectDisposedException) { }
         catch (InvalidOperationException) { }
@@ -1988,67 +1986,9 @@ public partial class VideoWindow : Window
 
     private void HandleWatchFallbackCommand(string json)
     {
-        var action = (ExtractKaraokeMessageField(json, "action") ?? string.Empty).Trim().ToLowerInvariant();
-        switch (action)
-        {
-            case "play":
-            {
-                var videoId = (ExtractKaraokeMessageField(json, "videoId") ?? string.Empty).Trim();
-                var title = ExtractKaraokeMessageField(json, "title") ?? string.Empty;
-                if (!string.IsNullOrEmpty(videoId))
-                    _ = StartYouTubeWatchAsync(videoId, title);
-                break;
-            }
-            case "stop":
-                StopYouTubeWatch();
-                break;
-            case "pause":
-                _ = SendWatchControlAsync("pause");
-                break;
-            case "playmedia":
-            case "resume":
-                if (YouTubeWatchWebView.CoreWebView2 is { } resumeCore)
-                {
-                    try { resumeCore.IsMuted = _karaokeMuted; } catch { /* ignore */ }
-                }
-                _ = ApplyKaraokeVolumeAsync();
-                _ = SendWatchControlAsync("play");
-                break;
-            case "toggle":
-                if (YouTubeWatchWebView.CoreWebView2 is { } toggleCore)
-                {
-                    try { toggleCore.IsMuted = _karaokeMuted; } catch { /* ignore */ }
-                }
-                _ = ApplyKaraokeVolumeAsync();
-                _ = SendWatchControlAsync("toggle");
-                break;
-            case "replay":
-                if (YouTubeWatchWebView.CoreWebView2 is { } replayCore)
-                {
-                    try { replayCore.IsMuted = _karaokeMuted; } catch { /* ignore */ }
-                }
-                _ = ApplyKaraokeVolumeAsync();
-                _ = SendWatchControlAsync("replay");
-                break;
-            case "seek":
-            {
-                var sec = ExtractKaraokeMessageNumber(json, "seconds") ?? ExtractKaraokeMessageNumber(json, "time");
-                if (sec is >= 0)
-                    _ = SendWatchControlAsync($"seek:{sec.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
-                break;
-            }
-            case "banner":
-                _watchBannerJson = json;
-                if (_isWatchFallbackActive)
-                    _ = ApplyBannerToWatchWebViewAsync();
-                break;
-            case "setfullscreen":
-            {
-                var enabled = json.Contains("\"enabled\":true", StringComparison.OrdinalIgnoreCase);
-                _ = SendWatchControlAsync(enabled ? "fullscreen:1" : "fullscreen:0");
-                break;
-            }
-        }
+        // Browser/Watch mode is disabled by design — playback uses YouTube Embed 1920x1080 exclusively.
+        if (_isWatchFallbackActive)
+            StopYouTubeWatch(restoreKaraokeView: true);
     }
 
     private async Task StartYouTubeWatchAsync(string videoId, string title)

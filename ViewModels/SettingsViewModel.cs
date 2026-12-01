@@ -50,7 +50,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _tvIdleLogoPath = string.Empty;
     [ObservableProperty] private bool _autoFullscreenSecondaryOnStartup;
     [ObservableProperty] private bool _autoOpenSecondaryOnPlay = true;
-    [ObservableProperty] private string _youTubePlaybackMode = "Fallback";
+    [ObservableProperty] private string _youTubePlaybackMode = "Embed";
     [ObservableProperty] private bool _showUpNextBannerOnTv = true;
     [ObservableProperty] private string _emergencySafeSceneImagePath = string.Empty;
     [ObservableProperty] private string _eventBackdropStretchMode = "Uniform";
@@ -123,8 +123,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public IReadOnlyList<SettingChoice<string>> YouTubePlaybackModeOptions { get; } = new[]
     {
-        new SettingChoice<string>("Thông minh: Nhúng trước (ít quảng cáo) · tự vượt chặn", "Fallback"),
-        new SettingChoice<string>("Luôn YouTube gốc (0% chặn nhúng · nên đăng nhập YT Premium)", "Watch")
+        new SettingChoice<string>("YouTube Embed 1920×1080 (ổn định · tua & điều khiển đầy đủ)", "Embed")
     };
 
     public IReadOnlyList<SettingChoice<int>> GuestMaxQueuedOptions { get; } = new[]
@@ -188,9 +187,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             TvIdleLogoPath = s.TvIdleLogoPath ?? string.Empty;
             AutoFullscreenSecondaryOnStartup = s.AutoFullscreenSecondaryOnStartup;
             AutoOpenSecondaryOnPlay = s.AutoOpenSecondaryOnPlay;
-            YouTubePlaybackMode = string.Equals(s.YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
-                ? "Watch"
-                : "Fallback";
+            YouTubePlaybackMode = "Embed";
             ShowUpNextBannerOnTv = s.ShowUpNextBannerOnTv;
             EmergencySafeSceneImagePath = s.EmergencySafeSceneImagePath ?? string.Empty;
             EventBackdropStretchMode = s.EventBackdropStretchMode;
@@ -351,13 +348,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 : "Server: huy.sale HTTPS";
             var extCount = InstalledExtensions.Count(x => x.IsEnabled);
             var ext = extCount > 0 ? $"Chặn QC: BẬT ({extCount})" : "Chặn QC: Chưa cài";
-            var mode = YouTubePlaybackMode switch
-            {
-                "Watch" => "YT Gốc",
-                "Embed" => "Embed",
-                _ => "Thông minh"
-            };
-            return $"{srv}  ·  {ext}  ·  Phát: {mode}";
+            return $"{srv}  ·  {ext}  ·  Phát: YouTube Embed 1920×1080";
         }
     }
 
@@ -566,9 +557,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
         s.AutoFullscreenSecondaryOnStartup = AutoFullscreenSecondaryOnStartup;
         s.AutoOpenSecondaryOnPlay = AutoOpenSecondaryOnPlay;
-        s.YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
-            ? "Watch"
-            : "Fallback";
+        s.YouTubePlaybackMode = "Embed";
         s.ShowUpNextBannerOnTv = ShowUpNextBannerOnTv;
         s.EmergencySafeSceneImagePath = EmergencySafeSceneImagePath?.Trim() ?? string.Empty;
         s.EventBackdropStretchMode = EventBackdropStretchMode;

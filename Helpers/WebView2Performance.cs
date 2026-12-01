@@ -36,8 +36,9 @@ public static class WebView2Performance
         "--disable-renderer-backgrounding " +
         "--disable-backgrounding-occluded-windows " +
         "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling " +
+        "--force-color-profile=srgb " +
+        "--disable-direct-composition-video-overlays " +
         "--enable-gpu-rasterization " +
-        "--enable-zero-copy " +
         "--enable-features=CanvasOopRasterization,PlatformHEVCDecoderSupport";
 
     public static async Task<CoreWebView2Environment> GetOutputEnvironmentAsync()

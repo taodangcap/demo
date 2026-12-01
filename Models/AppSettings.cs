@@ -74,8 +74,8 @@ public class AppSettings
     public bool AutoFullscreenSecondaryOnStartup { get; set; } = false;
     /// <summary>Tự bung Fullscreen ra màn phụ (M2/LED) khi bấm Phát bài hát (1 màn vẫn giữ gọn trong PROGRAM).</summary>
     public bool AutoOpenSecondaryOnPlay { get; set; } = true;
-    /// <summary>Kiểu phát YouTube trên PROGRAM: Fallback (Thông minh: Embed trước ít quảng cáo, bị chặn mới chuyển YouTube gốc) | Watch (Luôn phát trực tiếp trang youtube.com/watch).</summary>
-    public string YouTubePlaybackMode { get; set; } = "Fallback";
+    /// <summary>Kiểu phát YouTube trên PROGRAM: luôn dùng Embed (1920x1080 Full HD, điều khiển tua/play/pause đầy đủ).</summary>
+    public string YouTubePlaybackMode { get; set; } = "Embed";
     /// <summary>Hiện thanh "Bài tiếp theo" + Tên ca sĩ / Số bàn trên màn hình TV.</summary>
     public bool ShowUpNextBannerOnTv { get; set; } = true;
     /// <summary>Chế độ Khách an toàn: điện thoại LAN chỉ được chọn bài vào hàng chờ, chặn Phát đè / Next / Dừng / Xóa bài người khác.</summary>
@@ -152,9 +152,7 @@ public class AppSettings
         TvIdleTitle = string.IsNullOrWhiteSpace(TvIdleTitle) ? "Chưa có bài hát nào cả" : TvIdleTitle.Trim();
         TvIdleSubtitle = TvIdleSubtitle?.Trim() ?? string.Empty;
         TvIdleLogoPath = TvIdleLogoPath?.Trim() ?? string.Empty;
-        YouTubePlaybackMode = string.Equals(YouTubePlaybackMode, "Watch", StringComparison.OrdinalIgnoreCase)
-            ? "Watch"
-            : "Fallback";
+        YouTubePlaybackMode = "Embed";
         GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
         EventBackdropStretchMode = string.Equals(EventBackdropStretchMode, "UniformToFill", StringComparison.OrdinalIgnoreCase)
             ? "UniformToFill"
