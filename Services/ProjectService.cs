@@ -7,11 +7,13 @@ namespace ShowCuePlayer.Services;
 public interface IProjectService
 {
     ProjectModel Current { get; }
+    string? CurrentFilePath { get; }
+    string? DefaultAutoSavePath { get; }
     Task<ProjectModel> NewProjectAsync();
     Task<ProjectModel?> OpenAsync(string filePath);
     Task SaveAsync(string? filePath = null);
     Task SaveAsAsync(string filePath);
-    string? CurrentFilePath { get; }
+    void EnsureTargetFilePath(string? fallbackPath = null);
     event EventHandler ProjectChanged;
 }
 
@@ -23,17 +25,51 @@ public sealed class ProjectService : IProjectService, IDisposable
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
     };
+
+    public ProjectService() : this(null)
+    {
+    }
+
+    public ProjectService(string? defaultAutoSavePath)
+    {
+        DefaultAutoSavePath = string.IsNullOrWhiteSpace(defaultAutoSavePath)
+            ? null
+            : Path.GetFullPath(defaultAutoSavePath);
+    }
+
+    public static string GetDefaultAutoSavePath()
+    {
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(appData, "ShowCuePlayer", "autosave.7zyx");
+    }
 
     public ProjectModel Current { get; private set; } = new();
     public string? CurrentFilePath { get; private set; }
+    public string? DefaultAutoSavePath { get; }
     public event EventHandler? ProjectChanged;
+
+    public void EnsureTargetFilePath(string? fallbackPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(CurrentFilePath))
+            return;
+
+        var candidate = !string.IsNullOrWhiteSpace(fallbackPath)
+            ? fallbackPath
+            : DefaultAutoSavePath;
+        if (string.IsNullOrWhiteSpace(candidate))
+            return;
+
+        CurrentFilePath = Path.GetFullPath(candidate);
+        Current.FilePath = CurrentFilePath;
+    }
 
     public Task<ProjectModel> NewProjectAsync()
     {
         Current = new ProjectModel { Name = "Untitled Project" };
-        CurrentFilePath = null;
+        CurrentFilePath = DefaultAutoSavePath;
         ProjectChanged?.Invoke(this, EventArgs.Empty);
         return Task.FromResult(Current);
     }
@@ -41,10 +77,10 @@ public sealed class ProjectService : IProjectService, IDisposable
     public async Task<ProjectModel?> OpenAsync(string filePath)
     {
         if (!File.Exists(filePath)) return null;
-        await _saveLock.WaitAsync();
+        await _saveLock.WaitAsync().ConfigureAwait(false);
         try
         {
-            var json = await File.ReadAllTextAsync(filePath);
+            var json = await File.ReadAllTextAsync(filePath).ConfigureAwait(false);
             ProjectModel? project;
             try
             {
@@ -57,7 +93,9 @@ public sealed class ProjectService : IProjectService, IDisposable
             if (project is null) return null;
             project.Cues ??= new List<CueModel>();
             project.Playlists ??= new List<PlaylistModel>();
-            project.Settings?.Validate();
+            project.Settings ??= new AppSettings();
+            project.Settings.Validate();
+            project.KaraokeState?.Normalize();
             project.FilePath = filePath;
             Current = project;
             CurrentFilePath = filePath;
@@ -74,12 +112,12 @@ public sealed class ProjectService : IProjectService, IDisposable
     {
         var path = filePath ?? CurrentFilePath;
         if (string.IsNullOrEmpty(path)) return;
-        await SaveAsAsync(path);
+        await SaveAsAsync(path).ConfigureAwait(false);
     }
 
     public async Task SaveAsAsync(string filePath)
     {
-        await _saveLock.WaitAsync();
+        await _saveLock.WaitAsync().ConfigureAwait(false);
         try
         {
             Current.DateModified = DateTime.UtcNow;
@@ -93,7 +131,7 @@ public sealed class ProjectService : IProjectService, IDisposable
             var tempPath = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
             try
             {
-                await File.WriteAllTextAsync(tempPath, json);
+                await File.WriteAllTextAsync(tempPath, json).ConfigureAwait(false);
                 File.Move(tempPath, fullPath, overwrite: true);
             }
             finally

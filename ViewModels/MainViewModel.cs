@@ -33,6 +33,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly System.Windows.Threading.DispatcherTimer _nowNextTimer;
     private readonly SemaphoreSlim _importGate = new(1, 1);
     private readonly SemaphoreSlim _mixerTakeGate = new(1, 1);
+    private readonly SemaphoreSlim _projectSaveGate = new(1, 1);
+    private readonly object _projectDebounceGate = new();
+    private CancellationTokenSource? _projectSaveDebounceCts;
+    private readonly List<PlaylistViewModel> _trackedPlaylists = new();
     private long _mixerTakeVersion;
     private Guid? _mixerTakeTargetId;
     private Guid? _mixerStartingCueId;
@@ -45,6 +49,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _reloadingVideoScreens;
     private bool _suppressVideoScreenSave;
     private bool _keepAwakeHeld;
+    private bool _isInitialized;
+    private bool _suppressProjectAutoSave;
+    private bool _disposed;
+
+    public event EventHandler? ProjectRestoredToHost;
 
     public Task InitializationTask { get; }
     public ISettingsService Settings { get; }
@@ -137,12 +146,65 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _videoPlayer.OutputStateChanged += OnVideoOutputStateChanged;
         _localServer.RemoteClientsChanged += OnLocalServerRemoteClientsChanged;
         _localServer.PlaybackCommandDispatched += OnLocalServerPlaybackCommandDispatched;
+        _localServer.PersistedKaraokeStateChanged += OnLocalServerPersistedStateChanged;
+        _localServer.WebSoundEffectsChanged += OnLocalServerWebSoundEffectsChanged;
+        Playlists.CollectionChanged += OnPlaylistsCollectionChanged;
         Settings.SettingsChanged += OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         LoadVideoScreens();
         InitializationTask = InitializeAsync();
     }
+
+    private void OnLocalServerPersistedStateChanged(object? sender, EventArgs e)
+        => ScheduleProjectAutoSave();
+
+    private void OnLocalServerWebSoundEffectsChanged(System.Text.Json.Nodes.JsonNode? _)
+        => ScheduleProjectAutoSave();
+
+    private void OnPlaylistsCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems is not null)
+        {
+            foreach (PlaylistViewModel oldPvm in e.OldItems)
+                DetachPlaylistTracking(oldPvm);
+        }
+        if (e.NewItems is not null)
+        {
+            foreach (PlaylistViewModel newPvm in e.NewItems)
+                AttachPlaylistTracking(newPvm);
+        }
+        ScheduleProjectAutoSave();
+    }
+
+    private void AttachPlaylistTracking(PlaylistViewModel pvm)
+    {
+        if (_trackedPlaylists.Contains(pvm)) return;
+        _trackedPlaylists.Add(pvm);
+        pvm.PropertyChanged += OnTrackedPlaylistPropertyChanged;
+        pvm.Cues.CollectionChanged += OnPlaylistCuesCollectionChanged;
+    }
+
+    private void DetachPlaylistTracking(PlaylistViewModel pvm)
+    {
+        if (_trackedPlaylists.Remove(pvm))
+        {
+            pvm.PropertyChanged -= OnTrackedPlaylistPropertyChanged;
+            pvm.Cues.CollectionChanged -= OnPlaylistCuesCollectionChanged;
+        }
+    }
+
+    private void OnTrackedPlaylistPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PlaylistViewModel.Name))
+            ScheduleProjectAutoSave();
+    }
+
+    private void OnPlaylistCuesCollectionChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        => ScheduleProjectAutoSave();
+
+    private void OnCueSettingsEdited(object? sender, EventArgs e)
+        => ScheduleProjectAutoSave();
 
     private void OnSettingsServiceChanged(object? sender, EventArgs e)
     {
@@ -189,6 +251,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (_localServer.IsRunning)
                 _ = _localServer.BroadcastGuestPolicyAsync();
             SyncSoundEffectsFromSettings();
+            if (_isInitialized && !_suppressProjectAutoSave)
+                ScheduleProjectAutoSave();
         }
         if (dispatcher.CheckAccess()) Apply();
         else dispatcher.BeginInvoke(Apply);
@@ -196,9 +260,72 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task InitializeAsync()
     {
-        await Settings.LoadAsync();
+        _suppressProjectAutoSave = true;
+        try
+        {
+            await Settings.LoadAsync();
+
+            var startupPath = ResolveStartupProjectPath();
+            ProjectModel? startupProject = null;
+            if (!string.IsNullOrWhiteSpace(startupPath))
+                startupProject = await _project.OpenAsync(startupPath);
+
+            if (startupProject is not null)
+            {
+                await LoadProjectIntoGridAsync(startupProject, isStartupRestore: true);
+                ProjectName = string.IsNullOrWhiteSpace(startupProject.Name) ? ProjectName : startupProject.Name;
+            }
+            else
+            {
+                _project.EnsureTargetFilePath();
+            }
+
+            ApplySettingsToRuntimeState(applySafeStartupVolume: Settings.Current.UseSafeStartupVolume);
+
+            // Karaoke-only shell: keep legacy playlists in storage, but always operate from Karaoke.
+            EnsureDefaultPlaylists();
+            ValidateAllMedia();
+            SyncSoundEffectsFromSettings();
+
+            if (startupProject is null && !string.IsNullOrWhiteSpace(_project.CurrentFilePath) && !File.Exists(_project.CurrentFilePath))
+            {
+                SyncProjectModel();
+                await _project.SaveAsync();
+            }
+        }
+        finally
+        {
+            _suppressProjectAutoSave = false;
+            _isInitialized = true;
+        }
+
+        var screens = VideoScreens.Count;
+        var apiNote = _localServer.IsRunning ? $"API cục bộ :{_localServer.Port}" : "Remote API";
+        StatusMessage = screens >= 2
+            ? $"Sẵn sàng · {apiNote} · Màn chiếu: {SelectedVideoScreen?.ShortName ?? "M2"}"
+            : $"Sẵn sàng · {apiNote} · Chế độ 1 màn hình";
+        if (MissingMediaCount > 0)
+            StatusMessage += $" · ⚠ {MissingMediaCount} file thiếu";
+        RefreshOutputStatus();
+    }
+
+    private string? ResolveStartupProjectPath()
+    {
+        var lastPath = Settings.Current.LastProjectPath;
+        if (!string.IsNullOrWhiteSpace(lastPath) && File.Exists(lastPath))
+            return lastPath;
+
+        var defaultPath = _project.DefaultAutoSavePath;
+        if (!string.IsNullOrWhiteSpace(defaultPath) && File.Exists(defaultPath))
+            return defaultPath;
+
+        return null;
+    }
+
+    private void ApplySettingsToRuntimeState(bool applySafeStartupVolume)
+    {
         _audio.ConfigureBuffer(Settings.Current.AudioBufferMs);
-        if (Settings.Current.UseSafeStartupVolume)
+        if (applySafeStartupVolume && Settings.Current.UseSafeStartupVolume)
         {
             var safeVol = Math.Clamp(Settings.Current.SafeStartupVolumePercent, 10, 100) / 100.0;
             MasterVolume = safeVol;
@@ -228,8 +355,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         LoadVideoScreens();
         LoadLedProfiles();
 
-        if (Settings.Current.AutoSaveEnabled)
+        if (Settings.Current.AutoSaveEnabled && !_autoSaveTimer.IsEnabled)
             _autoSaveTimer.Start();
+        else if (!Settings.Current.AutoSaveEnabled && _autoSaveTimer.IsEnabled)
+            _autoSaveTimer.Stop();
 
         // Karaoke session & password đã lưu
         KaraokeDefaultSessionId = string.IsNullOrWhiteSpace(Settings.Current.KaraokeDefaultSessionId) ? "MIXH88" : Settings.Current.KaraokeDefaultSessionId;
@@ -250,7 +379,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Settings.Current.KaraokeAutoNextEnabled = false;
             Settings.Current.KaraokeSafeTakeDefaultsApplied = true;
-            await Settings.SaveAsync();
+            _ = Settings.SaveAsync();
         }
         KaraokeAutoNextEnabled = Settings.Current.KaraokeAutoNextEnabled;
         _lastAppliedEmbeddedPort = Math.Clamp(Settings.Current.EmbeddedKaraokePort, 1024, 65535);
@@ -265,20 +394,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IsKaraokeSingleScreenTest = Settings.Current.KaraokeSingleScreenTest || VideoScreens.Count <= 1;
         RefreshKaraokeSingleScreenTestLabel();
         RefreshKaraokeStatusUi();
-
-        // Karaoke-only shell: keep legacy playlists in storage, but always operate from Karaoke.
-        EnsureDefaultPlaylists();
-        ValidateAllMedia();
-        SyncSoundEffectsFromSettings();
-
-        var screens = VideoScreens.Count;
-        var apiNote = _localServer.IsRunning ? $"API cục bộ :{_localServer.Port}" : "Remote API";
-        StatusMessage = screens >= 2
-            ? $"Sẵn sàng · {apiNote} · Màn chiếu: {SelectedVideoScreen?.ShortName ?? "M2"}"
-            : $"Sẵn sàng · {apiNote} · Chế độ 1 màn hình";
-        if (MissingMediaCount > 0)
-            StatusMessage += $" · ⚠ {MissingMediaCount} file thiếu";
-        RefreshOutputStatus();
     }
 
     // ─── Commands & Guarding ──────────────────────────────────────
@@ -641,13 +756,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task SaveProjectAsync()
     {
+        _project.EnsureTargetFilePath();
         if (string.IsNullOrEmpty(_project.CurrentFilePath))
         {
             await SaveProjectAsAsync();
             return;
         }
         SyncProjectModel();
-        await _project.SaveAsync();
+        await _projectSaveGate.WaitAsync();
+        try
+        {
+            await _project.SaveAsync();
+        }
+        finally
+        {
+            _projectSaveGate.Release();
+        }
         RememberRecentProject(_project.CurrentFilePath);
         StatusMessage = $"Đã lưu: {Path.GetFileName(_project.CurrentFilePath)}";
     }
@@ -663,7 +787,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         };
         if (dlg.ShowDialog() != true) return;
         SyncProjectModel();
-        await _project.SaveAsAsync(dlg.FileName);
+        await _projectSaveGate.WaitAsync();
+        try
+        {
+            await _project.SaveAsAsync(dlg.FileName);
+        }
+        finally
+        {
+            _projectSaveGate.Release();
+        }
         ProjectName = Path.GetFileNameWithoutExtension(dlg.FileName);
         RememberRecentProject(dlg.FileName);
         StatusMessage = $"Đã lưu: {dlg.FileName}";
@@ -681,7 +813,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (dlg.ShowDialog() != true) return;
         var proj = await _project.OpenAsync(dlg.FileName);
         if (proj is null) return;
-        await LoadProjectIntoGridAsync(proj);
+        await LoadProjectIntoGridAsync(proj, isStartupRestore: false);
         ProjectName = proj.Name;
         RememberRecentProject(dlg.FileName);
         StatusMessage = $"Đã mở: {proj.Name}";
@@ -957,6 +1089,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             else
                 ResolveStandbyCue(value, value.Cues.FirstOrDefault(c => c.IsPlaying || c.IsPaused));
             RefreshNowNextBar();
+            ScheduleProjectAutoSave();
         }
     }
 
@@ -980,23 +1113,33 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         Settings.Current.MasterVolume = Math.Clamp(value, 0, 1);
         ApplyBusVolumes();
+        ScheduleRuntimeSettingsSave();
     }
 
     partial void OnAudioBusVolumeChanged(double value)
     {
         Settings.Current.AudioBusVolume = Math.Clamp(value, 0, 1);
         ApplyBusVolumes();
+        ScheduleRuntimeSettingsSave();
     }
 
     partial void OnVideoBusVolumeChanged(double value)
     {
         Settings.Current.VideoBusVolume = Math.Clamp(value, 0, 1);
         ApplyBusVolumes();
+        ScheduleRuntimeSettingsSave();
     }
 
     partial void OnKaraokeBusVolumeChanged(double value)
     {
         Settings.Current.KaraokeBusVolume = Math.Clamp(value, 0, 1);
+        ScheduleRuntimeSettingsSave();
+    }
+
+    private void ScheduleRuntimeSettingsSave()
+    {
+        if (!_isInitialized || _suppressProjectAutoSave || _disposed) return;
+        _ = Settings.SaveDebouncedAsync();
     }
 
     private void ApplyBusVolumes()
@@ -1019,6 +1162,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         _audio.SwitchDevice(value.Index);
+        Settings.Current.AudioDeviceIndex = value.Index;
+        Settings.Current.AudioDeviceName = value.Name;
+        ScheduleRuntimeSettingsSave();
     }
 
     // ─── Drag & Drop / Import ─────────────────────────────────────
@@ -1240,61 +1386,237 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _project.Current.Cues = Playlists.SelectMany(p => p.Cues.Select(c => c.Model)).ToList();
         _project.Current.Playlists = Playlists.Select(p => p.Model).ToList();
+        _project.Current.ActivePlaylistId = SelectedPlaylist?.Model.Id.ToString();
         _project.Current.Name = ProjectName;
+        _project.Current.Settings = Settings.Current.Clone();
+        _project.Current.HasSavedSettings = true;
         _project.Current.KaraokeSoundEffects = CloneKaraokeSoundEffects(
             Settings.Current.KaraokeSoundEffects);
+        _project.Current.WebSoundEffects = _localServer.GetWebSoundEffectsSnapshot();
+        _project.Current.KaraokeState = _localServer.GetPersistedKaraokeState();
     }
 
-    private async Task LoadProjectIntoGridAsync(ProjectModel proj)
+    private async Task LoadProjectIntoGridAsync(ProjectModel proj, bool isStartupRestore = false)
     {
-        ProtectProgramBeforeRemoving(Playlists.SelectMany(playlist => playlist.Cues));
-        SelectedCue = null;
-        _lastPlayedCue = null;
-        foreach (var p in Playlists)
-            foreach (var c in p.Cues)
-                DetachAndDisposeCue(c);
-
-        Playlists.Clear();
-        FilteredCues.Clear();
-        _preload.Clear();
-
-        if (proj.Playlists.Count == 0)
-            proj.Playlists.Add(new PlaylistModel { Name = "Main Music" });
-
-        bool isFirstPlaylist = true;
-        foreach (var pModel in proj.Playlists)
+        _suppressProjectAutoSave = true;
+        try
         {
-            var pvm = new PlaylistViewModel(pModel);
-            var cuesForPlaylist = proj.Cues
-                .Where(c => c.PlaylistId == pModel.Id.ToString()
-                            || (isFirstPlaylist && string.IsNullOrEmpty(c.PlaylistId)))
-                .OrderBy(c => c.SortOrder)
-                .ToList();
-            isFirstPlaylist = false;
-
-            foreach (var cue in cuesForPlaylist)
+            ProtectProgramBeforeRemoving(Playlists.SelectMany(playlist => playlist.Cues));
+            SelectedCue = null;
+            _lastPlayedCue = null;
+            foreach (var p in Playlists)
             {
-                cue.PlaylistId = pModel.Id.ToString();
-                pvm.Cues.Add(CreateCueVm(cue));
+                DetachPlaylistTracking(p);
+                foreach (var c in p.Cues)
+                    DetachAndDisposeCue(c);
             }
-            Playlists.Add(pvm);
+
+            Playlists.Clear();
+            FilteredCues.Clear();
+            _preload.Clear();
+
+            if (proj.Playlists.Count == 0)
+                proj.Playlists.Add(new PlaylistModel { Name = "Main Music" });
+
+            bool isFirstPlaylist = true;
+            foreach (var pModel in proj.Playlists)
+            {
+                var pvm = new PlaylistViewModel(pModel);
+                var cuesForPlaylist = proj.Cues
+                    .Where(c => c.PlaylistId == pModel.Id.ToString()
+                                || (isFirstPlaylist && string.IsNullOrEmpty(c.PlaylistId)))
+                    .OrderBy(c => c.SortOrder)
+                    .ToList();
+                isFirstPlaylist = false;
+
+                foreach (var cue in cuesForPlaylist)
+                {
+                    cue.PlaylistId = pModel.Id.ToString();
+                    pvm.Cues.Add(CreateCueVm(cue));
+                }
+                AttachPlaylistTracking(pvm);
+                Playlists.Add(pvm);
+            }
+
+            SelectedPlaylist = Playlists.FirstOrDefault(p => p.Model.Id.ToString() == proj.ActivePlaylistId)
+                               ?? Playlists.FirstOrDefault();
+
+            if (proj.HasSavedSettings && proj.Settings is not null)
+            {
+                var restored = proj.Settings.Clone();
+                if (proj.KaraokeSoundEffects is not null)
+                    restored.KaraokeSoundEffects = CloneKaraokeSoundEffects(proj.KaraokeSoundEffects);
+                var mergedRecent = (restored.RecentProjects ?? new List<string>())
+                    .Concat(Settings.Current.RecentProjects ?? new List<string>())
+                    .Where(File.Exists)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Take(12)
+                    .ToList();
+                if (!string.IsNullOrWhiteSpace(proj.FilePath))
+                    restored.LastProjectPath = proj.FilePath;
+                else if (!string.IsNullOrWhiteSpace(Settings.Current.LastProjectPath))
+                    restored.LastProjectPath = Settings.Current.LastProjectPath;
+                restored.RecentProjects = mergedRecent;
+                await Settings.ReplaceSettingsAsync(restored);
+                if (!isStartupRestore)
+                    ApplySettingsToRuntimeState(applySafeStartupVolume: false);
+            }
+            else if (proj.KaraokeSoundEffects is not null)
+            {
+                Settings.Current.KaraokeSoundEffects = CloneKaraokeSoundEffects(proj.KaraokeSoundEffects);
+                await Settings.SaveAsync();
+            }
+
+            if (proj.WebSoundEffects is not null)
+                _localServer.SetWebSoundEffectsSnapshot(proj.WebSoundEffects);
+
+            if (proj.KaraokeState is not null)
+                _localServer.SetPersistedKaraokeState(proj.KaraokeState, markHostRestore: true);
+
+            if (!isStartupRestore)
+            {
+                SyncSoundEffectsFromSettings();
+                ProjectRestoredToHost?.Invoke(this, EventArgs.Empty);
+            }
         }
-
-        SelectedPlaylist = Playlists.FirstOrDefault(p => p.Model.Id.ToString() == proj.ActivePlaylistId)
-                           ?? Playlists.FirstOrDefault();
-
-        if (proj.KaraokeSoundEffects is not null)
+        finally
         {
-            Settings.Current.KaraokeSoundEffects = CloneKaraokeSoundEffects(proj.KaraokeSoundEffects);
-            await Settings.SaveAsync();
+            _suppressProjectAutoSave = false;
         }
+    }
+
+    public void ScheduleProjectAutoSave(int delayMs = 350)
+    {
+        if (!_isInitialized || _suppressProjectAutoSave || _disposed || !Settings.Current.AutoSaveEnabled)
+            return;
+        if (string.IsNullOrWhiteSpace(_project.CurrentFilePath) && string.IsNullOrWhiteSpace(_project.DefaultAutoSavePath))
+            return;
+
+        CancellationTokenSource cts;
+        CancellationToken token;
+        lock (_projectDebounceGate)
+        {
+            if (_disposed) return;
+            _projectSaveDebounceCts?.Cancel();
+            cts = new CancellationTokenSource();
+            _projectSaveDebounceCts = cts;
+            token = cts.Token;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(Math.Max(50, delayMs), token).ConfigureAwait(false);
+                if (token.IsCancellationRequested || _disposed) return;
+
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.CheckAccess())
+                {
+                    await dispatcher.InvokeAsync(() =>
+                    {
+                        if (_disposed || _suppressProjectAutoSave) return;
+                        _project.EnsureTargetFilePath();
+                        SyncProjectModel();
+                    });
+                }
+                else
+                {
+                    if (_disposed || _suppressProjectAutoSave) return;
+                    _project.EnsureTargetFilePath();
+                    SyncProjectModel();
+                }
+
+                await _projectSaveGate.WaitAsync(token).ConfigureAwait(false);
+                try
+                {
+                    if (!_disposed && !string.IsNullOrWhiteSpace(_project.CurrentFilePath))
+                        await _project.SaveAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _projectSaveGate.Release();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when superseded by a newer edit
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Auto-save .7zyx error: {ex.Message}");
+            }
+            finally
+            {
+                lock (_projectDebounceGate)
+                {
+                    if (ReferenceEquals(_projectSaveDebounceCts, cts))
+                        _projectSaveDebounceCts = null;
+                }
+                cts.Dispose();
+            }
+        }, CancellationToken.None);
+    }
+
+    public void FlushAutoSaveBlocking()
+    {
+        if (_disposed) return;
+        CancelPendingProjectAutoSave();
+
+        _project.EnsureTargetFilePath();
+        SyncProjectModel();
+
+        try
+        {
+            Task.Run(async () =>
+            {
+                await Settings.FlushPendingSaveAsync().ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(_project.CurrentFilePath)) return;
+                await _projectSaveGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    await _project.SaveAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _projectSaveGate.Release();
+                }
+            }).Wait(TimeSpan.FromSeconds(2));
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"FlushAutoSaveBlocking error: {ex.Message}");
+        }
+    }
+
+    private void CancelPendingProjectAutoSave()
+    {
+        CancellationTokenSource? prev;
+        lock (_projectDebounceGate)
+        {
+            prev = _projectSaveDebounceCts;
+            _projectSaveDebounceCts = null;
+        }
+        if (prev is null) return;
+        try { prev.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     private async Task AutoSaveAsync()
     {
+        if (!Settings.Current.AutoSaveEnabled || _suppressProjectAutoSave || _disposed) return;
+        _project.EnsureTargetFilePath();
         if (string.IsNullOrEmpty(_project.CurrentFilePath)) return;
         SyncProjectModel();
-        await _project.SaveAsync();
+        await _projectSaveGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (!_disposed)
+                await _project.SaveAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _projectSaveGate.Release();
+        }
     }
 
     private void ApplyKeepAwakeSetting(bool enabled)
@@ -1315,6 +1637,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        CancelPendingProjectAutoSave();
         Interlocked.Exchange(ref _importCts, null)?.Cancel();
         Interlocked.Exchange(ref _soundboardDurationCts, null)?.Cancel();
         _autoSaveTimer.Stop();
@@ -1326,13 +1651,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _videoPlayer.OutputStateChanged -= OnVideoOutputStateChanged;
         _localServer.RemoteClientsChanged -= OnLocalServerRemoteClientsChanged;
         _localServer.PlaybackCommandDispatched -= OnLocalServerPlaybackCommandDispatched;
+        _localServer.PersistedKaraokeStateChanged -= OnLocalServerPersistedStateChanged;
+        _localServer.WebSoundEffectsChanged -= OnLocalServerWebSoundEffectsChanged;
+        Playlists.CollectionChanged -= OnPlaylistsCollectionChanged;
         Settings.SettingsChanged -= OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         foreach (var p in Playlists)
+        {
+            DetachPlaylistTracking(p);
             foreach (var c in p.Cues)
                 DetachAndDisposeCue(c);
+        }
         _preload.Clear();
         _importGate.Dispose();
         _mixerTakeGate.Dispose();
+        _projectSaveGate.Dispose();
     }
 }

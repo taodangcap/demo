@@ -29,6 +29,9 @@ public sealed class KaraokeSessionHub : IDisposable
     /// <summary>Raised when an operator updates queue ordering mode (fifo | round_robin).</summary>
     public event Action<string>? QueueModeChanged;
 
+    /// <summary>Raised when persistent Karaoke queue/history/settings change in an active session.</summary>
+    public event Action<JsonNode?, string>? PersistentStateChanged;
+
     public bool HasAuthenticatedPlayer(string? token)
     {
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
@@ -200,6 +203,7 @@ public sealed class KaraokeSessionHub : IDisposable
         public string? QueueMode { get; set; }
         public JsonNode? RawState { get; set; }
         public JsonNode? State { get; set; }
+        public string? LastPersistedFingerprint { get; set; }
         public List<PendingCommand> Commands { get; } = new();
         public List<TaskCompletionSource<List<PendingCommand>>> Waiters { get; } = new();
         public List<WsPeer> Peers { get; } = new();
@@ -339,6 +343,52 @@ public sealed class KaraokeSessionHub : IDisposable
         });
     }
 
+    private static string ApplyIncomingStateLocked(
+        SessionEntry entry,
+        JsonNode? stateNode,
+        GuestPolicySnapshot policy,
+        out string effectiveMode,
+        out JsonNode? effectiveState,
+        out JsonNode? persistentSnapshot)
+    {
+        effectiveMode = GetEffectiveQueueModeLocked(entry, policy);
+        entry.RawState = stateNode?.DeepClone();
+        entry.State = BuildEffectiveState(entry.RawState, effectiveMode, policy.ShowStandbyQr);
+        effectiveState = entry.State?.DeepClone();
+        entry.LastActiveMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        var fingerprint = BuildPersistentFingerprint(entry.State, effectiveMode, policy.ShowStandbyQr);
+        if (!string.Equals(entry.LastPersistedFingerprint, fingerprint, StringComparison.Ordinal))
+        {
+            entry.LastPersistedFingerprint = fingerprint;
+            persistentSnapshot = effectiveState?.DeepClone();
+            return fingerprint;
+        }
+
+        persistentSnapshot = null;
+        return fingerprint;
+    }
+
+    private static string BuildPersistentFingerprint(JsonNode? state, string queueMode, bool showStandbyQr)
+    {
+        if (state is not JsonObject obj)
+            return $"empty|{queueMode}|{showStandbyQr}";
+
+        var canonical = new JsonObject
+        {
+            ["currentSong"] = NormalizeSongIdentity(obj["currentSong"] ?? obj["currentVideo"]),
+            ["queue"] = obj["queue"]?.DeepClone() ?? obj["playlist"]?.DeepClone() ?? new JsonArray(),
+            ["watchHistory"] = obj["watchHistory"]?.DeepClone() ?? new JsonArray(),
+            ["queueMode"] = queueMode,
+            ["autoPlayNext"] = obj["autoPlayNext"]?.DeepClone(),
+            ["showStandbyQr"] = showStandbyQr
+        };
+        return canonical.ToJsonString(JsonOptions);
+    }
+
+    private static JsonNode? NormalizeSongIdentity(JsonNode? song)
+        => song is JsonObject songObj ? songObj.DeepClone() : null;
+
     public async Task<(int StatusCode, object Payload)> UpdateStateAsync(string? token, JsonNode? state)
     {
         if (string.IsNullOrWhiteSpace(token) || !_sessions.TryGetValue(token.Trim(), out var entry))
@@ -347,16 +397,16 @@ public sealed class KaraokeSessionHub : IDisposable
         var policy = GetCurrentGuestPolicy();
         string effectiveMode;
         JsonNode? effectiveState;
+        JsonNode? persistentSnapshot;
         List<WsPeer> targets;
         lock (entry.SyncRoot)
         {
-            effectiveMode = GetEffectiveQueueModeLocked(entry, policy);
-            entry.RawState = state?.DeepClone();
-            entry.State = BuildEffectiveState(entry.RawState, effectiveMode, policy.ShowStandbyQr);
-            effectiveState = entry.State?.DeepClone();
-            entry.LastActiveMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            ApplyIncomingStateLocked(entry, state, policy, out effectiveMode, out effectiveState, out persistentSnapshot);
             targets = entry.Peers.Where(static p => p.Socket.State == WebSocketState.Open).ToList();
         }
+
+        if (persistentSnapshot is not null)
+            NotifyPersistentStateChanged(persistentSnapshot, effectiveMode);
 
         if (targets.Count > 0)
         {
@@ -371,6 +421,11 @@ public sealed class KaraokeSessionHub : IDisposable
         }
 
         return (200, new { status = "ok" });
+    }
+
+    private void NotifyPersistentStateChanged(JsonNode? state, string queueMode)
+    {
+        try { PersistentStateChanged?.Invoke(state, queueMode); } catch { /* ignore subscriber errors */ }
     }
 
     public (int StatusCode, object Payload) GetSessionStatus(string? token)
@@ -1174,6 +1229,7 @@ public sealed class KaraokeSessionHub : IDisposable
                         var syncPolicy = GetCurrentGuestPolicy();
                         string effectiveQueueMode = "fifo";
                         JsonNode? effectiveState = null;
+                        JsonNode? persistentSnapshot = null;
                         List<WsPeer> otherPeers;
                         bool allowed;
                         lock (joinedSession.SyncRoot)
@@ -1181,11 +1237,13 @@ public sealed class KaraokeSessionHub : IDisposable
                             allowed = IsPeerAuthorizedLocked(joinedSession, selfPeer);
                             if (allowed)
                             {
-                                effectiveQueueMode = GetEffectiveQueueModeLocked(joinedSession, syncPolicy);
-                                joinedSession.RawState = stateNode?.DeepClone();
-                                joinedSession.State = BuildEffectiveState(joinedSession.RawState, effectiveQueueMode, syncPolicy.ShowStandbyQr);
-                                effectiveState = joinedSession.State?.DeepClone();
-                                joinedSession.LastActiveMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                                ApplyIncomingStateLocked(
+                                    joinedSession,
+                                    stateNode,
+                                    syncPolicy,
+                                    out effectiveQueueMode,
+                                    out effectiveState,
+                                    out persistentSnapshot);
                                 otherPeers = joinedSession.Peers
                                     .Where(p => !ReferenceEquals(p, selfPeer) && p.Socket.State == WebSocketState.Open)
                                     .ToList();
@@ -1206,6 +1264,9 @@ public sealed class KaraokeSessionHub : IDisposable
                             }, JsonOptions));
                             continue;
                         }
+
+                        if (persistentSnapshot is not null)
+                            NotifyPersistentStateChanged(persistentSnapshot, effectiveQueueMode);
 
                         if (otherPeers.Count > 0)
                         {

@@ -1,8 +1,14 @@
+using System.Text.Json;
+
 namespace ShowCuePlayer.Models;
 
 /// <summary>Application-wide settings persisted in SQLite and embedded in project files.</summary>
 public class AppSettings
 {
+    private static readonly JsonSerializerOptions CloneJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
     // Audio
     public int AudioDeviceIndex { get; set; } = -1;   // -1 = default
     public string AudioDeviceName { get; set; } = "Default";
@@ -215,4 +221,13 @@ public class AppSettings
     }
 
     private static double ClampVolume(double value) => double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 1;
+
+    /// <summary>Creates a deep validated copy of all persisted settings.</summary>
+    public AppSettings Clone()
+    {
+        var json = JsonSerializer.Serialize(this, CloneJsonOptions);
+        var copy = JsonSerializer.Deserialize<AppSettings>(json, CloneJsonOptions) ?? new AppSettings();
+        copy.Validate();
+        return copy;
+    }
 }

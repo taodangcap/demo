@@ -31,8 +31,14 @@ public interface ILocalKaraokeServer : IAsyncDisposable, IDisposable
     int GetRemoteClientCount(string? token);
     bool HasAuthenticatedPlayer(string? token);
     Task BroadcastGuestPolicyAsync();
+    Models.KaraokeSessionSnapshot GetPersistedKaraokeState();
+    void SetPersistedKaraokeState(Models.KaraokeSessionSnapshot? snapshot, bool markHostRestore = false);
+    JsonNode? GetWebSoundEffectsSnapshot();
+    void SetWebSoundEffectsSnapshot(JsonNode? effects);
     event Action<string, int>? RemoteClientsChanged;
     event Action<string, string, string?>? PlaybackCommandDispatched;
+    event EventHandler? PersistedKaraokeStateChanged;
+    event Action<JsonNode?>? WebSoundEffectsChanged;
 }
 
 /// <summary>
@@ -49,6 +55,7 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
     private readonly string _effectsPath;
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly SemaphoreSlim _effectsFileGate = new(1, 1);
+    private readonly object _persistedStateLock = new();
     private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
 
     private WebApplication? _app;
@@ -57,6 +64,14 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
     private string? _lanBaseUrl;
     private bool _disposed;
     private int _disposedFlag;
+    private Models.KaraokeSessionSnapshot _persistedState = new();
+    private bool _hasHostPersistedSnapshot;
+    private bool _clientHydratedPersistedSnapshot;
+    private long _persistedStateVersion;
+    private JsonNode? _cachedWebSoundEffects;
+
+    public event EventHandler? PersistedKaraokeStateChanged;
+    public event Action<JsonNode?>? WebSoundEffectsChanged;
 
     public bool IsRunning => _app is not null && _port > 0;
     public bool AllowLanAccess => _allowLanAccess;
@@ -101,17 +116,162 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         _effectsPath = effectsPath;
         _hub.GuestPolicyProvider = BuildGuestPolicy;
         _hub.QueueModeChanged += OnHubQueueModeChanged;
+        _hub.PersistentStateChanged += OnHubPersistentStateChanged;
     }
 
     private void OnHubQueueModeChanged(string queueMode)
     {
-        if (_settings is null) return;
         var normalized = KaraokeSessionHub.NormalizeQueueMode(queueMode);
-        if (!string.Equals(_settings.Current.QueueMode, normalized, StringComparison.Ordinal))
+        bool changed = false;
+        lock (_persistedStateLock)
+        {
+            if (!string.Equals(_persistedState.QueueMode, normalized, StringComparison.Ordinal))
+            {
+                _persistedState.QueueMode = normalized;
+                _persistedState.UpdatedAtUtc = DateTime.UtcNow;
+                _persistedStateVersion++;
+                changed = true;
+            }
+        }
+        if (_settings is not null && !string.Equals(_settings.Current.QueueMode, normalized, StringComparison.Ordinal))
         {
             _settings.Current.QueueMode = normalized;
             _ = _settings.SaveDebouncedAsync();
         }
+        if (changed)
+            PersistedKaraokeStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public Models.KaraokeSessionSnapshot GetPersistedKaraokeState()
+    {
+        lock (_persistedStateLock)
+            return _persistedState.Clone();
+    }
+
+    public void SetPersistedKaraokeState(Models.KaraokeSessionSnapshot? snapshot, bool markHostRestore = false)
+    {
+        lock (_persistedStateLock)
+        {
+            _persistedState = snapshot?.Clone() ?? new Models.KaraokeSessionSnapshot();
+            _hasHostPersistedSnapshot = snapshot is not null;
+            _clientHydratedPersistedSnapshot = !markHostRestore && snapshot is null;
+            _persistedStateVersion++;
+        }
+    }
+
+    public JsonNode? GetWebSoundEffectsSnapshot()
+    {
+        lock (_persistedStateLock)
+        {
+            if (_cachedWebSoundEffects is not null)
+                return _cachedWebSoundEffects.DeepClone();
+        }
+        try
+        {
+            if (File.Exists(_effectsPath))
+                return JsonNode.Parse(File.ReadAllText(_effectsPath));
+        }
+        catch { /* ignore invalid effects json */ }
+        return null;
+    }
+
+    public void SetWebSoundEffectsSnapshot(JsonNode? effects)
+    {
+        var copy = effects?.DeepClone();
+        lock (_persistedStateLock)
+            _cachedWebSoundEffects = copy;
+        try
+        {
+            var dir = Path.GetDirectoryName(_effectsPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            if (copy is null)
+            {
+                if (File.Exists(_effectsPath))
+                    File.Delete(_effectsPath);
+            }
+            else
+            {
+                File.WriteAllText(_effectsPath, copy.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            }
+        }
+        catch { /* best effort sync to disk */ }
+    }
+
+    private void OnHubPersistentStateChanged(JsonNode? stateNode, string queueMode)
+    {
+        if (stateNode is not JsonObject obj)
+            return;
+
+        var incomingCurrent = (obj["currentSong"] ?? obj["currentVideo"])?.DeepClone();
+        var incomingQueue = ParseNodeList(obj["queue"] ?? obj["playlist"], excludeId: ExtractSongId(incomingCurrent));
+        var incomingHistory = ParseNodeList(obj["watchHistory"]);
+        var incomingAutoPlay = obj.TryGetPropertyValue("autoPlayNext", out var apNode) && apNode is JsonValue apVal && apVal.TryGetValue<bool>(out var ap)
+            ? ap
+            : (bool?)null;
+        var incomingQr = obj.TryGetPropertyValue("showStandbyQr", out var qrNode) && qrNode is JsonValue qrVal && qrVal.TryGetValue<bool>(out var qr)
+            ? qr
+            : (bool?)null;
+
+        bool changed = false;
+        lock (_persistedStateLock)
+        {
+            // Protect loaded .7zyx host data against initial blank WebView mount frames prior to hydration.
+            bool incomingLooksEmpty = incomingCurrent is null && incomingQueue.Count == 0 && incomingHistory.Count == 0;
+            bool hostHasItems = _persistedState.CurrentSong is not null
+                || _persistedState.Queue.Count > 0
+                || _persistedState.WatchHistory.Count > 0;
+            if (_hasHostPersistedSnapshot && !_clientHydratedPersistedSnapshot && incomingLooksEmpty && hostHasItems)
+                return;
+
+            _clientHydratedPersistedSnapshot = true;
+            _persistedState.CurrentSong = incomingCurrent;
+            _persistedState.Queue = incomingQueue;
+            if (incomingHistory.Count > 0 || (obj.TryGetPropertyValue("watchHistory", out var histNode) && histNode is JsonArray))
+            {
+                // Keep richer existing history merged if player sync only sent recent items unless player explicitly cleared
+                if (incomingHistory.Count == 0 && obj["watchHistory"] is JsonArray arr && arr.Count == 0)
+                    _persistedState.WatchHistory = new List<JsonNode>();
+                else if (incomingHistory.Count > 0)
+                    _persistedState.WatchHistory = incomingHistory;
+            }
+            _persistedState.QueueMode = KaraokeSessionHub.NormalizeQueueMode(queueMode);
+            if (incomingAutoPlay.HasValue)
+                _persistedState.AutoPlayNext = incomingAutoPlay.Value;
+            if (incomingQr.HasValue)
+                _persistedState.ShowStandbyQr = incomingQr.Value;
+            _persistedState.UpdatedAtUtc = DateTime.UtcNow;
+            _persistedStateVersion++;
+            changed = true;
+        }
+
+        if (changed)
+            PersistedKaraokeStateChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static List<JsonNode> ParseNodeList(JsonNode? node, string? excludeId = null)
+    {
+        var list = new List<JsonNode>();
+        if (node is not JsonArray arr) return list;
+        foreach (var item in arr)
+        {
+            if (item is null) continue;
+            var id = ExtractSongId(item);
+            if (!string.IsNullOrEmpty(excludeId) && string.Equals(id, excludeId, StringComparison.Ordinal))
+                continue;
+            var copy = item.DeepClone();
+            if (copy is not null)
+                list.Add(copy);
+        }
+        return list;
+    }
+
+    private static string? ExtractSongId(JsonNode? node)
+    {
+        if (node is not JsonObject obj) return null;
+        if (obj.TryGetPropertyValue("id", out var idNode) && idNode is JsonValue val && val.TryGetValue<string>(out var s))
+            return s;
+        return null;
     }
 
     private KaraokeSessionHub.GuestPolicySnapshot BuildGuestPolicy()
@@ -417,6 +577,78 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             }, WebJsonOptions);
         });
 
+        app.MapGet("/api/stage/persisted-state", () =>
+        {
+            Models.KaraokeSessionSnapshot snapshot;
+            bool hasHostSnapshot;
+            long version;
+            lock (_persistedStateLock)
+            {
+                _clientHydratedPersistedSnapshot = true;
+                snapshot = _persistedState.Clone();
+                hasHostSnapshot = _hasHostPersistedSnapshot;
+                version = _persistedStateVersion;
+            }
+            return Results.Json(new
+            {
+                status = "ok",
+                hasSnapshot = hasHostSnapshot
+                    || snapshot.Queue.Count > 0
+                    || snapshot.WatchHistory.Count > 0
+                    || snapshot.SearchHistory.Count > 0
+                    || snapshot.SavedPlaylists.Count > 0
+                    || snapshot.Favorites.Count > 0
+                    || snapshot.CurrentSong is not null,
+                version,
+                state = snapshot
+            }, WebJsonOptions);
+        });
+
+        app.MapPost("/api/stage/persisted-state", async (HttpContext ctx) =>
+        {
+            var body = await ReadJsonNodeAsync(ctx);
+            if (body is not JsonObject obj)
+                return Results.Json(new { error = "Persisted state object required" }, WebJsonOptions, statusCode: 400);
+
+            long nextVersion;
+            lock (_persistedStateLock)
+            {
+                _clientHydratedPersistedSnapshot = true;
+                if (obj.TryGetPropertyValue("currentSong", out var cs))
+                    _persistedState.CurrentSong = cs?.DeepClone();
+                if (obj.TryGetPropertyValue("queue", out var q))
+                    _persistedState.Queue = ParseNodeList(q);
+                if (obj.TryGetPropertyValue("watchHistory", out var wh))
+                    _persistedState.WatchHistory = ParseNodeList(wh);
+                if (obj.TryGetPropertyValue("searchHistory", out var sh) && sh is JsonArray shArr)
+                {
+                    _persistedState.SearchHistory = shArr
+                        .Select(static x => x is JsonValue v && v.TryGetValue<string>(out var s) ? s : x?.ToString())
+                        .Where(static s => !string.IsNullOrWhiteSpace(s))
+                        .Select(static s => s!.Trim())
+                        .Distinct(StringComparer.Ordinal)
+                        .Take(30)
+                        .ToList();
+                }
+                if (obj.TryGetPropertyValue("savedPlaylists", out var sp))
+                    _persistedState.SavedPlaylists = ParseNodeList(sp);
+                if (obj.TryGetPropertyValue("favorites", out var fav))
+                    _persistedState.Favorites = ParseNodeList(fav);
+                if (obj.TryGetPropertyValue("queueMode", out var qm) && qm is JsonValue qmv && qmv.TryGetValue<string>(out var qms))
+                    _persistedState.QueueMode = KaraokeSessionHub.NormalizeQueueMode(qms);
+                if (obj.TryGetPropertyValue("autoPlayNext", out var ap) && ap is JsonValue apv && apv.TryGetValue<bool>(out var apb))
+                    _persistedState.AutoPlayNext = apb;
+                if (obj.TryGetPropertyValue("showStandbyQr", out var qr) && qr is JsonValue qrv && qrv.TryGetValue<bool>(out var qrb))
+                    _persistedState.ShowStandbyQr = qrb;
+                _persistedState.UpdatedAtUtc = DateTime.UtcNow;
+                _persistedStateVersion++;
+                nextVersion = _persistedStateVersion;
+            }
+
+            PersistedKaraokeStateChanged?.Invoke(this, EventArgs.Empty);
+            return Results.Json(new { status = "ok", version = nextVersion }, WebJsonOptions);
+        });
+
         app.MapGet("/api/stage/idle-logo", (HttpContext ctx) =>
         {
             var rawLogoPath = _settings?.Current?.TvIdleLogoPath?.Trim() ?? string.Empty;
@@ -538,6 +770,10 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
                 if (!string.IsNullOrEmpty(dir))
                     Directory.CreateDirectory(dir);
                 await File.WriteAllTextAsync(_effectsPath, body.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ctx.RequestAborted);
+                var cloned = body.DeepClone();
+                lock (_persistedStateLock)
+                    _cachedWebSoundEffects = cloned;
+                WebSoundEffectsChanged?.Invoke(cloned?.DeepClone());
                 return Results.Json(new { status = "ok" }, WebJsonOptions);
             }
             finally
@@ -885,6 +1121,7 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         try
         {
             _hub.QueueModeChanged -= OnHubQueueModeChanged;
+            _hub.PersistentStateChanged -= OnHubPersistentStateChanged;
             await _lifecycleGate.WaitAsync().ConfigureAwait(false);
             try
             {

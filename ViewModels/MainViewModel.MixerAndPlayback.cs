@@ -1018,6 +1018,7 @@ public sealed partial class MainViewModel
         vm.VisualProgramChangeRequested += OnVisualProgramChangeRequested;
         vm.NaturalEndReached += OnCueNaturalEndReached;
         vm.CrossfadeWindowReached += OnCrossfadeWindowReached;
+        vm.SettingsEdited += OnCueSettingsEdited;
         return vm;
     }
 
@@ -1027,6 +1028,7 @@ public sealed partial class MainViewModel
         cue.VisualProgramChangeRequested -= OnVisualProgramChangeRequested;
         cue.NaturalEndReached -= OnCueNaturalEndReached;
         cue.CrossfadeWindowReached -= OnCrossfadeWindowReached;
+        cue.SettingsEdited -= OnCueSettingsEdited;
         cue.Dispose();
     }
 

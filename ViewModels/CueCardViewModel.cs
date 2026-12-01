@@ -63,6 +63,9 @@ public sealed partial class CueCardViewModel : ObservableObject, IDisposable
     /// <summary>Fired when remaining time ≤ crossfade window (start next early).</summary>
     public event EventHandler? CrossfadeWindowReached;
 
+    /// <summary>Fired when persisted cue settings or media path are edited.</summary>
+    public event EventHandler? SettingsEdited;
+
     public int DisplayNumber => Model != null ? Model.SortOrder + 1 : 0;
 
     // ─── Observable properties ────────────────────────────────────
@@ -262,6 +265,7 @@ public sealed partial class CueCardViewModel : ObservableObject, IDisposable
         ApplyNativeLoopMode();
 
         RefreshMediaStatus();
+        SettingsEdited?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task ReplaceAudioAsync(string filePath)
@@ -287,6 +291,7 @@ public sealed partial class CueCardViewModel : ObservableObject, IDisposable
             OnPropertyChanged(nameof(IsVideo));
             OnPropertyChanged(nameof(IsImage));
             UpdateStatus(CueStatus.Ready);
+            SettingsEdited?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception)
         {

@@ -128,6 +128,7 @@ public partial class MainWindow : Window
             ViewModel.KaraokeToggleOutputRequested += OnKaraokeToggleOutputRequested;
             ViewModel.MixerKaraokeTakeRequested += OnMixerKaraokeTakeRequested;
             ViewModel.SoundEffectHotkeyPressed += OnSoundEffectHotkeyPressed;
+            ViewModel.ProjectRestoredToHost += OnProjectRestoredToHost;
             ViewModel.KaraokePlaybackCommandDispatched += OnKaraokePlaybackCommandDispatched;
             ViewModel.PropertyChanged += ViewModel_PropertyChanged;
             ViewModel.Settings.SettingsChanged += Settings_SettingsChanged;
@@ -669,6 +670,7 @@ public partial class MainWindow : Window
     private void MainWindow_Closed(object? sender, EventArgs e)
     {
         _isClosing = true;
+        try { ViewModel?.FlushAutoSaveBlocking(); } catch { /* best-effort flush on exit */ }
         _updateCts?.Cancel();
         _updateCts?.Dispose();
         _updateCts = null;
@@ -723,11 +725,36 @@ public partial class MainWindow : Window
             ViewModel.KaraokeToggleOutputRequested -= OnKaraokeToggleOutputRequested;
             ViewModel.MixerKaraokeTakeRequested -= OnMixerKaraokeTakeRequested;
             ViewModel.SoundEffectHotkeyPressed -= OnSoundEffectHotkeyPressed;
+            ViewModel.ProjectRestoredToHost -= OnProjectRestoredToHost;
             ViewModel.KaraokePlaybackCommandDispatched -= OnKaraokePlaybackCommandDispatched;
             ViewModel.PropertyChanged -= ViewModel_PropertyChanged;
             ViewModel.Settings.SettingsChanged -= Settings_SettingsChanged;
             ViewModel.AudioEngine.ChannelEnded -= SoundEffectAudio_ChannelEnded;
         }
+    }
+
+    private void OnProjectRestoredToHost(object? sender, EventArgs e)
+    {
+        if (_isClosing || ViewModel is null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() => OnProjectRestoredToHost(sender, e));
+            return;
+        }
+
+        _lastUseCapturePreviewFallback = ViewModel.Settings.Current.UseCapturePreviewFallback;
+        LoadKaraokeAudioOutputs(applySavedSelection: true);
+        SyncSoundEffectHotkeys();
+        RefreshSoundEffectsBoard();
+
+        const string restoreMsg = "{\"type\":\"stage\",\"action\":\"restorePersistedState\"}";
+        PostToKaraokePlayer(restoreMsg, masterOnly: true);
+        try
+        {
+            if (KaraokeOnlyControlWebView?.CoreWebView2 is { } remoteCore)
+                remoteCore.PostWebMessageAsJson(restoreMsg);
+        }
+        catch { /* remote WebView may still be initializing */ }
     }
 
     private void OnVideoWindowCreated(object? sender, System.EventArgs e)
@@ -2343,6 +2370,7 @@ public partial class MainWindow : Window
             {
                 ViewModel.Settings.Current.KaraokeAudioEndpointId = endpoint.Id;
                 ViewModel.Settings.Current.KaraokeAudioEndpointName = endpoint.Name;
+                _ = ViewModel.Settings.SaveDebouncedAsync();
             }
             AttachSystemVolumeMonitor(endpoint.Id, applySafeStartup: false);
             ViewModel.StatusMessage = bassDevice is null

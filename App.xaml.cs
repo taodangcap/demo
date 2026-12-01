@@ -103,7 +103,7 @@ public partial class App : Application
         services.AddSingleton<IMetadataService, MetadataService>();
         services.AddSingleton<IImportService, ImportService>();
         services.AddSingleton<IHotkeyService, HotkeyService>();
-        services.AddSingleton<IProjectService, ProjectService>();
+        services.AddSingleton<IProjectService>(_ => new ProjectService(ProjectService.GetDefaultAutoSavePath()));
         services.AddSingleton<ISearchService, SearchService>();
         services.AddSingleton<IVideoPlayerService, VideoPlayerService>();
         services.AddSingleton<IGitHubUpdateService, GitHubUpdateService>();

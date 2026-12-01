@@ -9,7 +9,9 @@ public interface ISettingsService
     AppSettings Current { get; }
     Task LoadAsync();
     Task SaveAsync();
+    Task ReplaceSettingsAsync(AppSettings next);
     Task SaveDebouncedAsync(int delayMs = 400);
+    Task FlushPendingSaveAsync();
     Task ExportToFileAsync(string filePath);
     Task<bool> ImportFromFileAsync(string filePath);
     event EventHandler SettingsChanged;
@@ -38,17 +40,35 @@ public sealed class SettingsService : ISettingsService, IDisposable
     {
         if (_disposed) return;
         CancelPendingDebounce();
-        await _saveLock.WaitAsync();
+        await _saveLock.WaitAsync().ConfigureAwait(false);
         try
         {
             if (_disposed) return;
-            await _repo.SaveAsync(Current);
+            await _repo.SaveAsync(Current).ConfigureAwait(false);
         }
         finally
         {
             _saveLock.Release();
         }
         SettingsChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public async Task FlushPendingSaveAsync()
+    {
+        bool hadPending;
+        lock (_debounceGate)
+        {
+            hadPending = _debounceCts is not null;
+        }
+        if (!hadPending || _disposed) return;
+        await SaveAsync().ConfigureAwait(false);
+    }
+
+    public async Task ReplaceSettingsAsync(AppSettings next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        Current = next.Clone();
+        await SaveAsync().ConfigureAwait(false);
     }
 
     private static readonly JsonSerializerOptions BackupJsonOptions = new()
