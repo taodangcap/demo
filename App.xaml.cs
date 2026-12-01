@@ -66,11 +66,13 @@ public partial class App : Application
         var settings = _host.Services.GetRequiredService<ISettingsService>();
         await settings.LoadAsync();
 
-        settings.Current.UseEmbeddedKaraokeServer = true;
-        var localServer = _host.Services.GetRequiredService<ILocalKaraokeServer>();
-        await localServer.StartAsync(
-            settings.Current.EmbeddedKaraokePort,
-            settings.Current.AllowLanRemoteAccess);
+        if (settings.Current.UseEmbeddedKaraokeServer)
+        {
+            var localServer = _host.Services.GetRequiredService<ILocalKaraokeServer>();
+            await localServer.StartAsync(
+                settings.Current.EmbeddedKaraokePort,
+                settings.Current.AllowLanRemoteAccess);
+        }
 
         // Pre-warm shared WebView2 output environment while MainWindow initializes
         _ = Helpers.WebView2Performance.GetOutputEnvironmentAsync();

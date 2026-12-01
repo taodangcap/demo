@@ -247,8 +247,11 @@ public static class WebView2Performance
             ConfiguredCores.Add(core, new object());
             try
             {
-                // Intercept ONLY googlevideo.com so normal YouTube assets never stall on synchronous UI-thread IPC.
+                // Intercept ONLY googlevideo.com streams + embed HTML documents (never JS/image assets)
+                // so YouTube embed never fails with Error 153 from loopback/missing Referer.
                 core.AddWebResourceRequestedFilter("https://*.googlevideo.com/*", CoreWebView2WebResourceContext.All);
+                core.AddWebResourceRequestedFilter("https://www.youtube.com/embed/*", CoreWebView2WebResourceContext.Document);
+                core.AddWebResourceRequestedFilter("https://www.youtube-nocookie.com/embed/*", CoreWebView2WebResourceContext.Document);
                 core.WebResourceRequested += OnWebResourceRequested;
             }
             catch { /* ignore */ }
@@ -261,13 +264,27 @@ public static class WebView2Performance
         try
         {
             var uri = e.Request.Uri ?? string.Empty;
-            // Only supply YouTube referer for direct media streams when stripped; do not mismatch embed iframe origin.
-            if (!uri.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase))
-                return;
             var headers = e.Request.Headers;
-            if (!headers.Contains("Referer") || string.IsNullOrWhiteSpace(headers.GetHeader("Referer")))
+            if (uri.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase))
             {
-                headers.SetHeader("Referer", "https://www.youtube.com/");
+                if (!headers.Contains("Referer") || string.IsNullOrWhiteSpace(headers.GetHeader("Referer")))
+                {
+                    headers.SetHeader("Referer", "https://www.youtube.com/");
+                }
+                return;
+            }
+
+            if (uri.Contains("/embed/", StringComparison.OrdinalIgnoreCase) &&
+                (uri.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
+                 uri.Contains("youtube-nocookie.com", StringComparison.OrdinalIgnoreCase)))
+            {
+                var currentRef = headers.Contains("Referer") ? (headers.GetHeader("Referer") ?? string.Empty) : string.Empty;
+                if (string.IsNullOrWhiteSpace(currentRef) ||
+                    currentRef.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
+                    currentRef.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase))
+                {
+                    headers.SetHeader("Referer", "https://huy.sale/");
+                }
             }
         }
         catch { /* ignore */ }

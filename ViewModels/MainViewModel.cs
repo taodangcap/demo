@@ -1606,15 +1606,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void RebuildKaraokeUrls(bool commitToHub = false)
     {
-        var fallbackPort = Settings.Current.EmbeddedKaraokePort is > 0 and <= 65535
-            ? Settings.Current.EmbeddedKaraokePort
-            : 19191;
-        var localBase = _localServer.IsRunning && !string.IsNullOrWhiteSpace(_localServer.LocalBaseUrl)
-            ? _localServer.LocalBaseUrl.TrimEnd('/')
-            : $"http://127.0.0.1:{fallbackPort}";
-        bool useLocal = _localServer.IsRunning;
-        var baseRemote = $"{localBase}/remote?session=";
-        var playerBase = $"{localBase}/player";
+        bool useLocal = Settings.Current.UseEmbeddedKaraokeServer && _localServer.IsRunning;
+        var baseRemote = useLocal
+            ? $"{_localServer.LocalBaseUrl}/remote?session="
+            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokeRemoteBaseUrl)
+                ? "https://huy.sale/remote?session="
+                : Settings.Current.KaraokeRemoteBaseUrl);
+        var playerBase = useLocal
+            ? $"{_localServer.LocalBaseUrl}/player"
+            : (string.IsNullOrWhiteSpace(Settings.Current.KaraokePlayerUrl)
+                ? "https://huy.sale/player"
+                : Settings.Current.KaraokePlayerUrl.Trim());
 
         var session = (KaraokeSessionId ?? string.Empty).Trim();
         // Cho phép dán full URL remote — tách session
