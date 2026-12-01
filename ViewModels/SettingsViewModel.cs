@@ -342,6 +342,38 @@ public sealed partial class SettingsViewModel : ObservableObject
         CapturingItem = null;
     }
 
+    public string HealthCheckSummary
+    {
+        get
+        {
+            var srv = _localServer?.IsRunning == true
+                ? $"Server OK (:{_localServer.Port})"
+                : "Server: huy.sale HTTPS";
+            var extCount = InstalledExtensions.Count(x => x.IsEnabled);
+            var ext = extCount > 0 ? $"Chặn QC: BẬT ({extCount})" : "Chặn QC: Chưa cài";
+            var mode = YouTubePlaybackMode switch
+            {
+                "Watch" => "YT Gốc",
+                "Embed" => "Embed",
+                _ => "Thông minh"
+            };
+            return $"{srv}  ·  {ext}  ·  Phát: {mode}";
+        }
+    }
+
+    [RelayCommand]
+    private async Task RecoverKaraokePlayerAsync()
+    {
+        if (System.Windows.Application.Current?.MainWindow is MainWindow mw)
+        {
+            var ok = await mw.RecoverKaraokePlayerKeepQueueAsync();
+            SystemActionStatus = ok
+                ? "✓ Đã khôi phục Karaoke Player thành công (giữ nguyên hàng chờ)."
+                : "⚠ Không thể khôi phục Player — hãy thử lại.";
+            OnPropertyChanged(nameof(HealthCheckSummary));
+        }
+    }
+
     [RelayCommand]
     private async Task OpenFirewallRuleAsync()
     {

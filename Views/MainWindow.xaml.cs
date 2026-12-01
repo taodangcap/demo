@@ -36,6 +36,9 @@ public partial class MainWindow : Window
     private static readonly SolidColorBrush SoundEffectLoopActiveBrush = CreateFrozenBrush(11, 104, 69);
     private static readonly SolidColorBrush MuteActiveDangerBrush = CreateFrozenBrush(0xB5, 0x2B, 0x35);
     private readonly System.Windows.Threading.DispatcherTimer _soundEffectTimer;
+    private readonly System.Windows.Threading.DispatcherTimer _idleMemoryTimer;
+    private DateTime _lastKaraokeActiveUtc = DateTime.UtcNow;
+    private bool _karaokeMemoryTrimmed;
     private readonly IGitHubUpdateService _updateService;
     private CancellationTokenSource? _updateCts;
     private AppUpdateInfo? _availableUpdate;
@@ -106,6 +109,13 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromMilliseconds(200)
         };
         _soundEffectTimer.Tick += (_, _) => UpdateSoundEffectTransport();
+        _idleMemoryTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMinutes(2)
+        };
+        _idleMemoryTimer.Tick += IdleMemoryTimer_Tick;
+        _idleMemoryTimer.Start();
+        KaraokeOnlyControlWebView.NavigationCompleted += (_, _) => SyncTvFullscreenStateToOperatorWebView();
 
         if (ViewModel != null)
         {
@@ -679,6 +689,7 @@ public partial class MainWindow : Window
         StopKaraokeOnlyProgramPreview();
         StopAllSoundEffects(refresh: false);
         _soundEffectTimer.Stop();
+        _idleMemoryTimer.Stop();
         _windowMirror.Dispose();
         if (_karaokeSecondaryWindow is not null)
         {
@@ -757,6 +768,12 @@ public partial class MainWindow : Window
              action.Equals("resumed", StringComparison.OrdinalIgnoreCase)))
         {
             _lastKaraokeBridgePlayingUtc = DateTime.UtcNow;
+            _lastKaraokeActiveUtc = DateTime.UtcNow;
+            if (_karaokeMemoryTrimmed && _karaokeSecondaryWindow?.KaraokeWebView?.CoreWebView2 is { } activeCore)
+            {
+                _karaokeMemoryTrimmed = false;
+                Helpers.WebView2Performance.TrimMemoryWorkingSet(activeCore, lowMemory: false);
+            }
             CancelPlaybackSelfHealWatchdog();
             var cleanTitle = title?.Trim() ?? string.Empty;
             if (!string.IsNullOrEmpty(cleanTitle) &&
@@ -2087,6 +2104,7 @@ public partial class MainWindow : Window
             ViewModel.VideoPlayer.SetTargetScreen(screen, forceFullscreen: true);
             ViewModel.ProgramOutputModeText = $"{screenInfo?.ShortName ?? displayLabel} · FULLSCREEN";
             ViewModel.RefreshKaraokeStatusUi();
+            SyncTvFullscreenStateToOperatorWebView();
             ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {displayLabel} · FULLSCREEN (nhấn Esc hoặc ẨN MÀN TV để thu về preview)";
         }
         catch (Exception ex)
@@ -2121,6 +2139,7 @@ public partial class MainWindow : Window
         ViewModel.VideoPlayer.SetWindowedOutput(true, target.Screen);
         ViewModel.ProgramOutputModeText = $"{target.ShortName} · WINDOW";
         ViewModel.RefreshKaraokeStatusUi();
+        SyncTvFullscreenStateToOperatorWebView();
         ViewModel.StatusMessage = $"Khung chiếu PROGRAM → {target.DisplayName} · CỬA SỔ";
     }
 
@@ -2145,7 +2164,67 @@ public partial class MainWindow : Window
         RefreshKaraokeOnlyProgramPreview();
         ViewModel.ProgramOutputModeText = "PROGRAM · PREVIEW";
         ViewModel.RefreshKaraokeStatusUi();
+        SyncTvFullscreenStateToOperatorWebView();
         ViewModel.StatusMessage = "Đã ẩn màn hình chiếu ngoài · PROGRAM và phiên Karaoke vẫn đang chạy";
+    }
+
+    /// <summary>Đẩy trạng thái Fullscreen thật của cửa sổ TV sang bảng điều khiển web bên trái.</summary>
+    private void SyncTvFullscreenStateToOperatorWebView()
+    {
+        try
+        {
+            if (_isClosing || ViewModel is null) return;
+            var core = KaraokeOnlyControlWebView.CoreWebView2;
+            if (core is null) return;
+            var isFull = ViewModel.IsKaraokeOutputOn && !ViewModel.VideoPlayer.IsPreviewOnlyOutput;
+            core.PostWebMessageAsJson(
+                $"{{\"type\":\"karaoke\",\"action\":\"windowFullscreenState\",\"isFullscreen\":{(isFull ? "true" : "false")}}}");
+        }
+        catch { /* ignore during startup/dispose */ }
+    }
+
+    private void IdleMemoryTimer_Tick(object? sender, EventArgs e)
+    {
+        if (_isClosing || ViewModel is null) return;
+        if (ViewModel.IsOutputPlaying)
+        {
+            _lastKaraokeActiveUtc = DateTime.UtcNow;
+            return;
+        }
+        if (!_karaokeMemoryTrimmed && (DateTime.UtcNow - _lastKaraokeActiveUtc) >= TimeSpan.FromMinutes(10))
+        {
+            if (_karaokeSecondaryWindow?.KaraokeWebView?.CoreWebView2 is { } core)
+            {
+                Helpers.WebView2Performance.TrimMemoryWorkingSet(core, lowMemory: true);
+                _karaokeMemoryTrimmed = true;
+            }
+        }
+    }
+
+    /// <summary>Khôi phục nhanh Karaoke Player WebView2 mà vẫn giữ nguyên phiên & hàng chờ khách.</summary>
+    public async Task<bool> RecoverKaraokePlayerKeepQueueAsync()
+    {
+        if (_isClosing || ViewModel is null) return false;
+        try
+        {
+            if (!ViewModel.IsKaraokeOutputOn || _karaokeSecondaryWindow is not { IsLoaded: true })
+            {
+                ViewModel.VideoPlayer.SetPreviewOnlyOutput();
+                await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
+            }
+            else
+            {
+                await ApplyKaraokeUrlsToWebViewsAsync(navigateRemote: false, navigatePlayer: true, delayRemoteMs: 0);
+            }
+            RefreshKaraokeOnlyProgramPreviewCore(forceRestart: true);
+            SyncTvFullscreenStateToOperatorWebView();
+            ViewModel.StatusMessage = "✓ Đã khôi phục Karaoke Player (hàng chờ vẫn giữ nguyên)";
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private bool ShouldMutePlayerInternally()

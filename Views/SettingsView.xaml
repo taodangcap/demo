@@ -635,6 +635,22 @@
                             </Grid>
 
                             <Border Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
+                                    BorderThickness="1" CornerRadius="8" Padding="14,12" Margin="0,0,0,10">
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Content="🔄 Khôi phục Player" Height="32" Padding="12,0"
+                                            Style="{StaticResource FlatButtonStyle}"
+                                            Command="{Binding RecoverKaraokePlayerCommand}"
+                                            ToolTip="Tải lại WebView2 màn hình TV mà không mất hàng chờ của khách"/>
+                                    <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                        <TextBlock Text="Sức khỏe hệ thống (Health Check)" Foreground="{StaticResource TextPrimaryBrush}"
+                                                   FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{Binding HealthCheckSummary}"
+                                                   Foreground="#67E8A4" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+
+                            <Border Background="{StaticResource BgPanelBrush}" BorderBrush="{StaticResource BorderSubtleBrush}"
                                     BorderThickness="1" CornerRadius="8" Padding="14,12">
                                 <DockPanel>
                                     <Button DockPanel.Dock="Right" Content="🛡 Mở Firewall LAN" Height="32" Padding="12,0"
