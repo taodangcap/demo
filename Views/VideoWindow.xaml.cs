@@ -1253,6 +1253,8 @@ public partial class VideoWindow : Window
                 {
                     _isKaraokePlaying = true;
                     _resumeKaraokeAfterFreeze = false;
+                    if (_isWatchFallbackActive)
+                        ResumeKaraokeMedia();
                     _ = ApplyKaraokeVolumeAsync();
                 }
             }
@@ -2262,8 +2264,8 @@ public partial class VideoWindow : Window
                   'ytd-masthead, #masthead-container, #secondary, #below, #related, #comments, #guide, tp-yt-app-drawer, ytd-mini-guide-renderer, ytd-miniplayer, #chat, ytd-merch-shelf-renderer, #cinematics, ytd-popup-container, tp-yt-paper-dialog, .ytp-chrome-top, .ytp-watermark, .ytp-pause-overlay, .ytp-endscreen-content, .ytp-ce-element, .ytp-cards-teaser, .ytp-suggested-action, .ytp-fullscreen-grid-stills-container, .ytp-autonav-endscreen-upnext-container { display: none !important; }',
                   'ytd-app, #content, #page-manager, ytd-watch-flexy, #full-bleed-container, #player-full-bleed-container, #columns, #primary, #primary-inner, #player, #player-container-outer, #player-container-inner, #player-container, #ytd-player { position: static !important; transform: none !important; filter: none !important; perspective: none !important; contain: none !important; clip-path: none !important; overflow: visible !important; margin: 0 !important; padding: 0 !important; }',
                   '#movie_player { position: fixed !important; inset: 0 !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; z-index: 2147483000 !important; background: #000 !important; }',
-                  '#movie_player .html5-video-container { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; }',
-                  '#movie_player video.html5-main-video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
+                  '#movie_player .html5-video-container { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; }',
+                  '#movie_player video.html5-main-video { position: absolute !important; inset: 0 !important; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
                 try { window.dispatchEvent(new Event('resize')); } catch (_) {}
@@ -2292,35 +2294,51 @@ public partial class VideoWindow : Window
 
               window.__scpWatchControl = function (cmd) {
                 try {
+                  var mp = document.getElementById('movie_player');
                   var v = document.querySelector('video.html5-main-video');
-                  if (!v) return;
+                  if (!v && !mp) return;
                   if (cmd === 'play') {
                     userPaused = false;
                     window.__scpWatchApplyAudio();
-                    v.play().catch(function () {});
+                    if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
+                    if (v) v.play().catch(function () {});
                   } else if (cmd === 'pause') {
                     userPaused = true;
-                    v.pause();
+                    if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
+                    if (v) v.pause();
                   } else if (cmd === 'toggle') {
-                    if (v.paused) { userPaused = false; window.__scpWatchApplyAudio(); v.play().catch(function () {}); }
-                    else { userPaused = true; v.pause(); }
+                    var isPaused = v ? v.paused : (mp && typeof mp.getPlayerState === 'function' ? mp.getPlayerState() !== 1 : true);
+                    if (isPaused) {
+                      userPaused = false;
+                      window.__scpWatchApplyAudio();
+                      if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
+                      if (v) v.play().catch(function () {});
+                    } else {
+                      userPaused = true;
+                      if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
+                      if (v) v.pause();
+                    }
                   } else if (cmd === 'replay') {
                     userPaused = false;
                     endedForId = null;
-                    v.currentTime = 0;
+                    if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(0, true); } catch (_) {} }
+                    if (v) v.currentTime = 0;
                     window.__scpWatchApplyAudio();
-                    v.play().catch(function () {});
+                    if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (_) {} }
+                    if (v) v.play().catch(function () {});
                   } else if (cmd === 'stop') {
                     userPaused = true;
-                    v.pause();
-                    v.muted = true;
+                    if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
+                    if (v) { v.pause(); v.muted = true; }
                   } else if (typeof cmd === 'string' && cmd.indexOf('seek:') === 0) {
                     var sec = parseFloat(cmd.slice(5));
                     if (Number.isFinite(sec)) {
-                      var maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : sec;
+                      var dur = (mp && typeof mp.getDuration === 'function' ? Number(mp.getDuration()) : 0) || (v && Number.isFinite(v.duration) ? v.duration : 0);
+                      var maxT = dur > 0 ? dur : sec;
                       var clamped = Math.max(0, Math.min(sec, maxT));
                       if (maxT > 0 && clamped < maxT - 1.5) endedForId = null;
-                      v.currentTime = clamped;
+                      if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(clamped, true); } catch (_) {} }
+                      if (v) v.currentTime = clamped;
                     }
                   }
                 } catch (_) {}
@@ -2376,12 +2394,12 @@ public partial class VideoWindow : Window
                     mp.style.setProperty('max-height', 'none', 'important');
                     mp.style.setProperty('z-index', '2147483000', 'important');
                   }
-                  v.style.setProperty('position', 'fixed', 'important');
+                  v.style.setProperty('position', 'absolute', 'important');
                   v.style.setProperty('inset', '0', 'important');
                   v.style.setProperty('left', '0', 'important');
                   v.style.setProperty('top', '0', 'important');
-                  v.style.setProperty('width', '100vw', 'important');
-                  v.style.setProperty('height', '100vh', 'important');
+                  v.style.setProperty('width', '100%', 'important');
+                  v.style.setProperty('height', '100%', 'important');
                   v.style.setProperty('max-width', 'none', 'important');
                   v.style.setProperty('max-height', 'none', 'important');
                   v.style.setProperty('object-fit', 'contain', 'important');

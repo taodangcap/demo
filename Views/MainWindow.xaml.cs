@@ -575,6 +575,11 @@ public partial class MainWindow : Window
         }
 
         if (ViewModel is null || string.IsNullOrEmpty(action)) return;
+        if (action.Equals("toggleWindowFullscreen", StringComparison.OrdinalIgnoreCase))
+        {
+            Dispatcher.BeginInvoke(() => BtnKaraokeToggleSecondary_Click(this, new RoutedEventArgs()));
+            return;
+        }
         Dispatcher.BeginInvoke(() => ViewModel.ApplyKaraokeBridgeState(action, title));
     }
 
