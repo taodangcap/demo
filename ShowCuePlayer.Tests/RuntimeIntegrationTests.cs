@@ -714,8 +714,14 @@ public sealed class RuntimeIntegrationTests
                     Assert.AreEqual(System.Windows.WindowStyle.None, vpSvc.OutputWindow.WindowStyle);
                     Assert.IsTrue(vpSvc.OutputWindow.IsKaraokeSessionActive);
                     Assert.IsTrue(GetWindowRect(winHwnd, out var offScreenRect));
-                    Assert.IsTrue(offScreenRect.Left <= -10000 && offScreenRect.Top <= -10000,
-                        $"Expected offscreen preview after X, got ({offScreenRect.Left},{offScreenRect.Top})");
+                    var primaryAnchor = VideoPlayerService.ComputeOffscreenAnchorBounds(
+                        System.Windows.Forms.Screen.AllScreens.Select(s => s.Bounds).ToArray(),
+                        offScreenRect.Right - offScreenRect.Left,
+                        offScreenRect.Bottom - offScreenRect.Top);
+                    Assert.AreEqual(primaryAnchor.Left, offScreenRect.Left,
+                        $"Expected 1px edge-anchored offscreen Left={primaryAnchor.Left} after X, got {offScreenRect.Left}");
+                    Assert.AreEqual(primaryAnchor.Top, offScreenRect.Top,
+                        $"Expected 1px edge-anchored offscreen Top={primaryAnchor.Top} after X, got {offScreenRect.Top}");
 
                     // Clicking X while Event Backdrop overlay hides KaraokeWebView must STILL preserve Karaoke session
                     Assert.IsTrue(vpSvc.SetEventBackdrop(true, null));
@@ -874,11 +880,15 @@ public sealed class RuntimeIntegrationTests
                     Assert.IsTrue(GetWindowRect(hwnd, out var onScreenRect));
                     Assert.AreEqual(primary.Bounds.Left, onScreenRect.Left);
                     Assert.AreEqual(primary.Bounds.Top, onScreenRect.Top);
-                    // 3. Move back offscreen — must actually relocate native HWND even though WPF Left was previously -20000
+                    // 3. Move back offscreen — must actually relocate native HWND to 1px monitor-edge anchor
                     VideoPlayerService.PlaceOffScreen(win);
                     Assert.IsTrue(GetWindowRect(hwnd, out var offScreenRect));
-                    Assert.IsTrue(offScreenRect.Left <= -10000, $"Expected offscreen Left <= -10000, got {offScreenRect.Left}");
-                    Assert.IsTrue(offScreenRect.Top <= -10000, $"Expected offscreen Top <= -10000, got {offScreenRect.Top}");
+                    var expectedAnchor = VideoPlayerService.ComputeOffscreenAnchorBounds(
+                        System.Windows.Forms.Screen.AllScreens.Select(s => s.Bounds).ToArray(),
+                        offScreenRect.Right - offScreenRect.Left,
+                        offScreenRect.Bottom - offScreenRect.Top);
+                    Assert.AreEqual(expectedAnchor.Left, offScreenRect.Left, $"Expected 1px edge-anchored offscreen Left={expectedAnchor.Left}, got {offScreenRect.Left}");
+                    Assert.AreEqual(expectedAnchor.Top, offScreenRect.Top, $"Expected 1px edge-anchored offscreen Top={expectedAnchor.Top}, got {offScreenRect.Top}");
                 }
                 finally
                 {
@@ -1543,12 +1553,40 @@ public sealed class RuntimeIntegrationTests
     public void WebView2Performance_BrowserArgs_ContainsDirectCompositionAndColorProfileFixes()
     {
         var args = ShowCuePlayer.Helpers.WebView2Performance.BrowserArgs;
-        StringAssert.Contains(args, "--disable-direct-composition ");
+        Assert.IsFalse(args.Contains("--disable-direct-composition ", StringComparison.OrdinalIgnoreCase),
+            "Full --disable-direct-composition causes offscreen DwmRegisterThumbnail to render black; keep DirectComposition enabled with MPO overlays disabled.");
         StringAssert.Contains(args, "--disable-direct-composition-video-overlays");
         StringAssert.Contains(args, "--force-color-profile=srgb");
         StringAssert.Contains(args, "--enable-gpu-rasterization");
         StringAssert.Contains(args, "EdgeVideoSuperResolution");
         Assert.IsFalse(args.Contains("--enable-zero-copy", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [TestMethod]
+    public void VideoPlayerService_ComputeOffscreenAnchorBounds_OverlapsExactlyOnePixelAcrossTopologies()
+    {
+        var topologies = new[]
+        {
+            new[] { new System.Drawing.Rectangle(0, 0, 1920, 1080) },
+            new[] { new System.Drawing.Rectangle(0, 0, 1920, 1080), new System.Drawing.Rectangle(1920, 0, 1920, 1080) },
+            new[] { new System.Drawing.Rectangle(-1920, 0, 1920, 1080), new System.Drawing.Rectangle(0, 0, 1920, 1080) },
+            new[] { new System.Drawing.Rectangle(0, 0, 2560, 1440), new System.Drawing.Rectangle(0, 1440, 1920, 1080) }
+        };
+
+        foreach (var screens in topologies)
+        {
+            var anchor = ShowCuePlayer.Services.VideoPlayerService.ComputeOffscreenAnchorBounds(screens, 1920, 1080);
+            Assert.AreEqual(1920, anchor.Width);
+            Assert.AreEqual(1080, anchor.Height);
+            long totalOverlap = 0;
+            foreach (var scr in screens)
+            {
+                var inter = System.Drawing.Rectangle.Intersect(anchor, scr);
+                if (!inter.IsEmpty)
+                    totalOverlap += (long)inter.Width * inter.Height;
+            }
+            Assert.AreEqual(1L, totalOverlap, "Anchor must keep exactly 1x1px monitor intersection so DWM composes live without spilling onto displays.");
+        }
     }
 
     [TestMethod]

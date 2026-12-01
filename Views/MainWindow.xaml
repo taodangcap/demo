@@ -110,9 +110,9 @@
                 </StackPanel>
 
                 <!-- Compact Live Now-Playing Indicator Pill -->
-                <Border Grid.Column="1" Height="34" MaxWidth="540"
+                <Border Grid.Column="1" Height="30" MaxWidth="540"
                         HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Margin="6,0,12,0" Padding="11,0" CornerRadius="8"
+                        Margin="6,2,12,0" Padding="10,0" CornerRadius="8"
                         Background="{StaticResource BgDeepBrush}" BorderThickness="1"
                         ToolTip="{Binding KaraokeNowTitle}">
                     <Border.Style>
@@ -732,22 +732,56 @@
                                 </Grid.ColumnDefinitions>
                                 <Button Grid.Column="0" Content="ẨN MÀN TV" Height="34" Margin="0,0,4,0"
                                         Focusable="False"
-                                        Style="{StaticResource KaraokeWarningButtonStyle}"
                                         IsEnabled="{Binding CanTurnOffExternalOutput}"
                                         Click="BtnProgramOutputOff_Click"
-                                        ToolTip="Ẩn màn hình chiếu ngoài, vẫn giữ nhạc và phiên Karaoke đang chạy"/>
+                                        ToolTip="Ẩn màn hình chiếu ngoài, vẫn giữ nhạc và phiên Karaoke đang chạy">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeWarningButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProgramOutputTargetState}" Value="PREVIEW">
+                                                    <Setter Property="Background" Value="{StaticResource BgPanelBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource BorderDefaultBrush}"/>
+                                                    <Setter Property="Foreground" Value="#93C5FD"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                                 <Button Grid.Column="1" Content="CỬA SỔ" Height="34" Margin="0,0,4,0"
                                         Focusable="False"
-                                        Style="{StaticResource KaraokeCompactButtonStyle}"
                                         Click="BtnProgramScreen1Window_Click"
-                                        ToolTip="Mở Program dạng cửa sổ thu nhỏ trên màn điều khiển"/>
+                                        ToolTip="Mở Program dạng cửa sổ thu nhỏ trên màn điều khiển">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProgramOutputTargetState}" Value="WINDOWED">
+                                                    <Setter Property="Background" Value="{StaticResource AccentPrimaryBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                                 <Button Grid.Column="2" Content="{Binding FullscreenButtonText, FallbackValue='M2 · FULL'}"
                                         Height="34" Focusable="False"
-                                        Style="{StaticResource KaraokePrimaryButtonStyle}"
                                         IsEnabled="{Binding CanOpenFullscreen}"
                                         ToolTipService.ShowOnDisabled="True"
                                         Click="BtnProgramScreen2Fullscreen_Click"
-                                        ToolTip="Chiếu Program toàn màn hình lên màn hình đã chọn ở trên (nhấn Esc để thu về preview)"/>
+                                        ToolTip="Chiếu Program toàn màn hình lên màn hình đã chọn ở trên (nhấn Esc để thu về preview)">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource KaraokeCompactButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding ProgramOutputTargetState}" Value="FULLSCREEN">
+                                                    <Setter Property="Background" Value="{StaticResource LiveEmeraldBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#6EE7B7"/>
+                                                    <Setter Property="Foreground" Value="#0A1812"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                             </Grid>
                         </StackPanel>
                     </Grid>

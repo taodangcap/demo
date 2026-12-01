@@ -915,7 +915,8 @@ public sealed class VideoPlayerService : IVideoPlayerService
                 int leftPx = bounds.Left + (bounds.Width - widthPx) / 2;
                 int topPx = bounds.Top + (bounds.Height - heightPx) / 2;
                 var primaryHwnd = new WindowInteropHelper(window).EnsureHandle();
-                SetWindowPos(primaryHwnd, IntPtr.Zero, leftPx, topPx, widthPx, heightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                ClearOffscreenToolWindowStyles(primaryHwnd);
+                SetWindowPos(primaryHwnd, IntPtr.Zero, leftPx, topPx, widthPx, heightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
                 if (window is VideoWindow primaryVideoWindow)
                     primaryVideoWindow.RefreshProgramLayout();
                 return;
@@ -934,9 +935,10 @@ public sealed class VideoPlayerService : IVideoPlayerService
             window.SnapsToDevicePixels = true;
 
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
+            ClearOffscreenToolWindowStyles(hwnd);
             // TOPMOST + full monitor bounds (tránh Maximized nhảy DPI)
             SetWindowPos(hwnd, HWND_TOPMOST, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             if (window is VideoWindow fullscreenVideoWindow)
                 fullscreenVideoWindow.RefreshProgramLayout();
             // Force redraw after move — WebView đôi khi kẹt 1 frame đen
@@ -968,7 +970,8 @@ public sealed class VideoPlayerService : IVideoPlayerService
             window.ResizeMode = ResizeMode.CanResize;
             window.ShowInTaskbar = false;
             var hwnd = new WindowInteropHelper(window).EnsureHandle();
-            SetWindowPos(hwnd, HWND_NOTOPMOST, left, top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            ClearOffscreenToolWindowStyles(hwnd);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, left, top, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED);
             if (window is VideoWindow windowedVideoWindow)
                 windowedVideoWindow.RefreshProgramLayout();
         }
@@ -991,29 +994,129 @@ public sealed class VideoPlayerService : IVideoPlayerService
         var bounds = targetScreen.Bounds;
         var widthPx = bounds.Width > 0 ? bounds.Width : 1920;
         var heightPx = bounds.Height > 0 ? bounds.Height : 1080;
+        var allBounds = Screen.AllScreens.Select(s => s.Bounds).ToArray();
+        var anchor = ComputeOffscreenAnchorBounds(allBounds, widthPx, heightPx);
+
         var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(window);
         window.Width = widthPx / dpi.DpiScaleX;
         window.Height = heightPx / dpi.DpiScaleY;
-        window.Left = -20000;
-        window.Top = -20000;
+        window.Left = anchor.Left / dpi.DpiScaleX;
+        window.Top = anchor.Top / dpi.DpiScaleY;
 
-        // Always relocate via native SetWindowPos(HWND_NOTOPMOST) because PlaceOnScreen moves the HWND
-        // directly in Win32 (leaving WPF's cached Left/Top stale at -20000 so setting Left = -20000 would no-op).
+        // Keep 1x1px anchored on a display edge behind all windows/taskbar (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+        // so DWM keeps active 60fps surface composition alive instead of starving/blacking out -20000,-20000 windows.
         var hwnd = new WindowInteropHelper(window).EnsureHandle();
         if (hwnd != IntPtr.Zero)
-            SetWindowPos(hwnd, HWND_NOTOPMOST, -20000, -20000, widthPx, heightPx, SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        {
+            ApplyOffscreenToolWindowStyles(hwnd);
+            SetWindowPos(hwnd, HWND_BOTTOM, anchor.Left, anchor.Top, widthPx, heightPx,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
 
         if (window is VideoWindow offscreenVideoWindow)
             offscreenVideoWindow.RefreshProgramLayout();
     }
 
+    internal static System.Drawing.Rectangle ComputeOffscreenAnchorBounds(
+        IReadOnlyList<System.Drawing.Rectangle> screens,
+        int widthPx,
+        int heightPx)
+    {
+        widthPx = Math.Max(320, widthPx);
+        heightPx = Math.Max(240, heightPx);
+        if (screens == null || screens.Count == 0)
+            return new System.Drawing.Rectangle(1919, 1079, widthPx, heightPx);
+
+        System.Drawing.Rectangle? bestRect = null;
+        long bestOverlapArea = long.MaxValue;
+
+        foreach (var s in screens)
+        {
+            var candidates = new[]
+            {
+                new System.Drawing.Rectangle(s.Right - 1, s.Bottom - 1, widthPx, heightPx),
+                new System.Drawing.Rectangle(s.Left - widthPx + 1, s.Bottom - 1, widthPx, heightPx),
+                new System.Drawing.Rectangle(s.Right - 1, s.Top - heightPx + 1, widthPx, heightPx),
+                new System.Drawing.Rectangle(s.Left - widthPx + 1, s.Top - heightPx + 1, widthPx, heightPx)
+            };
+
+            foreach (var cand in candidates)
+            {
+                long totalOverlap = 0;
+                foreach (var other in screens)
+                {
+                    var inter = System.Drawing.Rectangle.Intersect(cand, other);
+                    if (!inter.IsEmpty)
+                        totalOverlap += (long)inter.Width * inter.Height;
+                }
+
+                if (totalOverlap >= 1 && totalOverlap < bestOverlapArea)
+                {
+                    bestOverlapArea = totalOverlap;
+                    bestRect = cand;
+                    if (totalOverlap == 1)
+                        return cand;
+                }
+            }
+        }
+
+        if (bestRect.HasValue)
+            return bestRect.Value;
+
+        var primary = screens[0];
+        return new System.Drawing.Rectangle(primary.Right - 1, primary.Bottom - 1, widthPx, heightPx);
+    }
+
+    private static void ApplyOffscreenToolWindowStyles(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var exStyle = GetWindowLongPtrCompat(hwnd).ToInt64();
+        var updated = exStyle | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+        if (updated != exStyle)
+            SetWindowLongPtrCompat(hwnd, new IntPtr(updated));
+    }
+
+    private static void ClearOffscreenToolWindowStyles(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        var exStyle = GetWindowLongPtrCompat(hwnd).ToInt64();
+        var updated = exStyle & ~(WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+        if (updated != exStyle)
+            SetWindowLongPtrCompat(hwnd, new IntPtr(updated));
+    }
+
     private static readonly IntPtr HWND_TOPMOST = new(-1);
     private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    private static readonly IntPtr HWND_BOTTOM = new(1);
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TRANSPARENT = 0x00000020L;
+    private const long WS_EX_TOOLWINDOW = 0x00000080L;
+    private const long WS_EX_NOACTIVATE = 0x08000000L;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_FRAMECHANGED = 0x0020;
     private const uint SWP_SHOWWINDOW = 0x0040;
     private const uint PW_CLIENTONLY = 0x00000001;
     private const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private static IntPtr GetWindowLongPtrCompat(IntPtr hwnd)
+        => IntPtr.Size == 8 ? GetWindowLongPtr64(hwnd, GWL_EXSTYLE) : new IntPtr(GetWindowLong32(hwnd, GWL_EXSTYLE));
+
+    private static IntPtr SetWindowLongPtrCompat(IntPtr hwnd, IntPtr newStyle)
+        => IntPtr.Size == 8
+            ? SetWindowLongPtr64(hwnd, GWL_EXSTYLE, newStyle)
+            : new IntPtr(SetWindowLong32(hwnd, GWL_EXSTYLE, newStyle.ToInt32()));
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect

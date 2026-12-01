@@ -37,7 +37,6 @@ public static class WebView2Performance
         "--disable-backgrounding-occluded-windows " +
         "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling,EdgeVideoSuperResolution " +
         "--force-color-profile=srgb " +
-        "--disable-direct-composition " +
         "--disable-direct-composition-video-overlays " +
         "--enable-gpu-rasterization " +
         "--enable-features=CanvasOopRasterization,PlatformHEVCDecoderSupport";

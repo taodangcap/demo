@@ -59,6 +59,8 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _programTallyText = "● OFFLINE";
     /// <summary>OBS-style PROGRAM tally state ("LIVE", "PREVIEW", "OFF").</summary>
     [ObservableProperty] private string _programTallyState = "OFF";
+    /// <summary>Active output window state ("PREVIEW", "WINDOWED", "FULLSCREEN", "OFF").</summary>
+    [ObservableProperty] private string _programOutputTargetState = "OFF";
     [ObservableProperty] private bool _karaokeAutoNextEnabled;
     [ObservableProperty] private string _karaokeAutoNextLabel = "AUTO: OFF";
     /// <summary>Test 1 màn: karaoke OUTPUT = cửa sổ windowed trên cùng màn.</summary>
@@ -422,6 +424,7 @@ public sealed partial class MainViewModel
         {
             ProgramTallyText = "● OFFLINE";
             ProgramTallyState = "OFF";
+            ProgramOutputTargetState = "OFF";
             return;
         }
 
@@ -429,6 +432,7 @@ public sealed partial class MainViewModel
         {
             ProgramTallyText = "● PREVIEW";
             ProgramTallyState = "PREVIEW";
+            ProgramOutputTargetState = "PREVIEW";
             return;
         }
 
@@ -436,6 +440,7 @@ public sealed partial class MainViewModel
         {
             ProgramTallyText = "● LIVE · CỬA SỔ";
             ProgramTallyState = "LIVE";
+            ProgramOutputTargetState = "WINDOWED";
             return;
         }
 
@@ -444,6 +449,7 @@ public sealed partial class MainViewModel
             screenShort = "M2";
         ProgramTallyText = $"● LIVE · {screenShort} FULL";
         ProgramTallyState = "LIVE";
+        ProgramOutputTargetState = "FULLSCREEN";
     }
 
     public void RefreshKaraokeStatusUi()
