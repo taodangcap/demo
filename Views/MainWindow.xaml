@@ -236,6 +236,20 @@
                             Click="BtnKaraokeRefreshAll_Click"
                             ToolTip="Tải lại khung chọn bài và màn hình TV"/>
 
+                    <!-- Save .7zyx & Open Project -->
+                    <Button x:Name="BtnSaveProjectFile" Content="💾 LƯU .7ZYX" Height="34" Padding="10,0" Margin="0,0,6,0"
+                            Focusable="False"
+                            Style="{StaticResource ObsidianActionButtonStyle}"
+                            Foreground="#6EE7B7"
+                            Command="{Binding SaveProjectAsCommand}"
+                            ToolTip="Lưu toàn bộ cài đặt, hiệu ứng âm thanh, playlist &amp; lịch sử karaoke ra tệp .7zyx (Ctrl+S lưu nhanh)"/>
+                    <Button x:Name="BtnOpenProjectFile" Content="📂 MỞ DỰ ÁN" Height="34" Padding="10,0" Margin="0,0,6,0"
+                            Focusable="False"
+                            Style="{StaticResource ObsidianActionButtonStyle}"
+                            Foreground="#FDE68A"
+                            Command="{Binding OpenProjectCommand}"
+                            ToolTip="Mở tệp dự án .7zyx đã lưu để khôi phục cài đặt, hiệu ứng &amp; lịch sử (Ctrl+O)"/>
+
                     <!-- Settings & Updates -->
                     <Button x:Name="BtnOpenSettings" Content="⚙" Width="36" Height="34" Margin="0,0,2,0"
                             Style="{StaticResource ToolbarIconButtonStyle}"

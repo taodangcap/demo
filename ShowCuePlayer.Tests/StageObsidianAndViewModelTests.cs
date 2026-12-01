@@ -425,6 +425,42 @@ public sealed class StageObsidianAndViewModelTests
         Assert.AreEqual(180.0, MainWindow.ComputeProgramFrameHeight(0.0, 1000.0), 0.01);
     }
 
+    [TestMethod]
+    public void MainWindow_HasSaveAndOpen7zyxProjectButtons_AndDialogHelpersWork()
+    {
+        var xaml = File.ReadAllText(Path.Combine(FindDemoRootDirectory(), "Views", "MainWindow.xaml"));
+        Assert.IsTrue(xaml.Contains("x:Name=\"BtnSaveProjectFile\"", StringComparison.Ordinal));
+        Assert.IsTrue(xaml.Contains("Command=\"{Binding SaveProjectAsCommand}\"", StringComparison.Ordinal));
+        Assert.IsTrue(xaml.Contains("x:Name=\"BtnOpenProjectFile\"", StringComparison.Ordinal));
+        Assert.IsTrue(xaml.Contains("Command=\"{Binding OpenProjectCommand}\"", StringComparison.Ordinal));
+
+        Assert.AreEqual("ShowCueProject.7zyx", MainViewModel.BuildDefaultProjectFileName(null));
+        Assert.AreEqual("ShowCueProject.7zyx", MainViewModel.BuildDefaultProjectFileName("   "));
+        Assert.AreEqual("Gala_TiecCuoi.7zyx", MainViewModel.BuildDefaultProjectFileName("Gala/TiecCuoi.7zyx"));
+
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-proj-dir-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var autoSavePath = Path.Combine(tempDir, "autosave.7zyx");
+            var userDir = Path.Combine(tempDir, "Shows");
+            Directory.CreateDirectory(userDir);
+            var userProjectPath = Path.Combine(userDir, "DemNhac.7zyx");
+
+            // Skips internal autosave file and resolves the real user folder when present.
+            Assert.AreEqual(
+                userDir,
+                MainViewModel.ResolveProjectDialogInitialDirectory(autoSavePath, userProjectPath, autoSavePath));
+            Assert.AreEqual(
+                userDir,
+                MainViewModel.ResolveProjectDialogInitialDirectory(userProjectPath, null, autoSavePath));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
     private static string FindDemoRootDirectory()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

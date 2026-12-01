@@ -779,13 +779,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task SaveProjectAsAsync()
     {
+        var initialDir = ResolveProjectDialogInitialDirectory(
+            _project.CurrentFilePath,
+            Settings.Current.LastProjectPath,
+            _project.DefaultAutoSavePath);
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
-            Title = "Save Project",
-            Filter = "Show Cue Project|*.7zyx",
-            DefaultExt = ".7zyx"
+            Title = "Lưu tệp dự án .7zyx",
+            Filter = "Show Cue Project (*.7zyx)|*.7zyx",
+            DefaultExt = ".7zyx",
+            AddExtension = true,
+            FileName = BuildDefaultProjectFileName(ProjectName)
         };
+        if (!string.IsNullOrWhiteSpace(initialDir))
+            dlg.InitialDirectory = initialDir;
         if (dlg.ShowDialog() != true) return;
+
+        CancelPendingProjectAutoSave();
         SyncProjectModel();
         await _projectSaveGate.WaitAsync();
         try
@@ -798,25 +808,72 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         ProjectName = Path.GetFileNameWithoutExtension(dlg.FileName);
         RememberRecentProject(dlg.FileName);
-        StatusMessage = $"Đã lưu: {dlg.FileName}";
+        StatusMessage = $"Đã lưu tệp dự án: {Path.GetFileName(dlg.FileName)}";
     }
 
     [RelayCommand]
     private async Task OpenProjectAsync()
     {
         if (GuardIfLocked("open project")) return;
+        var initialDir = ResolveProjectDialogInitialDirectory(
+            _project.CurrentFilePath,
+            Settings.Current.LastProjectPath,
+            _project.DefaultAutoSavePath);
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Open Project",
-            Filter = "Show Cue Project|*.7zyx|All Files|*.*"
+            Title = "Mở tệp dự án .7zyx",
+            Filter = "Show Cue Project (*.7zyx)|*.7zyx|All Files (*.*)|*.*"
         };
+        if (!string.IsNullOrWhiteSpace(initialDir))
+            dlg.InitialDirectory = initialDir;
         if (dlg.ShowDialog() != true) return;
+
+        CancelPendingProjectAutoSave();
         var proj = await _project.OpenAsync(dlg.FileName);
-        if (proj is null) return;
+        if (proj is null)
+        {
+            StatusMessage = $"Không mở được tệp dự án: {Path.GetFileName(dlg.FileName)}";
+            return;
+        }
         await LoadProjectIntoGridAsync(proj, isStartupRestore: false);
         ProjectName = proj.Name;
         RememberRecentProject(dlg.FileName);
-        StatusMessage = $"Đã mở: {proj.Name}";
+        StatusMessage = $"Đã mở dự án: {proj.Name}";
+    }
+
+    internal static string BuildDefaultProjectFileName(string? projectName)
+    {
+        var baseName = string.IsNullOrWhiteSpace(projectName) ? "ShowCueProject" : projectName.Trim();
+        foreach (var ch in Path.GetInvalidFileNameChars())
+            baseName = baseName.Replace(ch, '_');
+        if (baseName.EndsWith(".7zyx", StringComparison.OrdinalIgnoreCase))
+            baseName = baseName[..^5];
+        return string.IsNullOrWhiteSpace(baseName) ? "ShowCueProject.7zyx" : $"{baseName}.7zyx";
+    }
+
+    internal static string? ResolveProjectDialogInitialDirectory(
+        string? currentFilePath,
+        string? lastProjectPath,
+        string? defaultAutoSavePath)
+    {
+        foreach (var candidate in new[] { currentFilePath, lastProjectPath })
+        {
+            if (string.IsNullOrWhiteSpace(candidate))
+                continue;
+            if (!string.IsNullOrWhiteSpace(defaultAutoSavePath) &&
+                string.Equals(
+                    Path.GetFullPath(candidate),
+                    Path.GetFullPath(defaultAutoSavePath),
+                    StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var dir = Path.GetDirectoryName(candidate);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+                return dir;
+        }
+
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        return !string.IsNullOrWhiteSpace(docs) && Directory.Exists(docs) ? docs : null;
     }
 
     private void RememberRecentProject(string? path)
