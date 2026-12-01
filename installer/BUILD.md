@@ -7,7 +7,7 @@ dotnet publish ShowCuePlayer.csproj -c Release --no-restore -p:PublishProfile=Pr
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "installer\ShowCuePlayer.iss"
 ```
 
-The installer is written to `installer-output\7zyx-Media-Setup-1.3.1-x64.exe` (or pass `/DMyAppVersion=<version>` to `ISCC.exe`).
+The installer is written to `installer-output\7zyx-Media-Setup-1.3.2-x64.exe` (or pass `/DMyAppVersion=<version>` to `ISCC.exe`).
 
 ## Publish an OTA release on GitHub
 
