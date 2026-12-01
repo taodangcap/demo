@@ -1931,9 +1931,7 @@ public partial class VideoWindow : Window
 
     private void OnWebViewFullScreenElementChanged(object? sender, object e)
     {
-        if (_isWindowClosed) return;
-        // When user clicks YouTube's own [ ] fullscreen button inside Embed or Watch, toggle the real TV output window.
-        Dispatcher.BeginInvoke(() => KaraokeStateChanged?.Invoke("toggleWindowFullscreen", null));
+        // Keep fullscreen strictly scoped inside the PROGRAM WebView; never auto-toggle external M1/M2 window.
     }
 
     private void OnWatchProcessFailed(
@@ -2044,6 +2042,12 @@ public partial class VideoWindow : Window
                 if (_isWatchFallbackActive)
                     _ = ApplyBannerToWatchWebViewAsync();
                 break;
+            case "setfullscreen":
+            {
+                var enabled = json.Contains("\"enabled\":true", StringComparison.OrdinalIgnoreCase);
+                _ = SendWatchControlAsync(enabled ? "fullscreen:1" : "fullscreen:0");
+                break;
+            }
         }
     }
 
@@ -2246,6 +2250,7 @@ public partial class VideoWindow : Window
               window.__scpWatchHooked = true;
               window.__scpWatchVolume = 1.0;
               window.__scpWatchMuted = false;
+              window.__scpWatchFullBleed = true;
               var userPaused = false;
               var endedForId = null;
               var startedForId = null;
@@ -2256,7 +2261,19 @@ public partial class VideoWindow : Window
 
               function injectTheaterCss() {
                 if (!location.hostname.includes('youtube.com') || !location.pathname.startsWith('/watch')) return;
-                if (document.getElementById('__scpYtWatchStyle')) return;
+                var existing = document.getElementById('__scpYtWatchStyle');
+                if (!window.__scpWatchFullBleed) {
+                  if (existing) existing.remove();
+                  try {
+                    var mp0 = document.getElementById('movie_player');
+                    var v0 = document.querySelector('video.html5-main-video');
+                    if (mp0) { mp0.style.removeProperty('position'); mp0.style.removeProperty('inset'); mp0.style.removeProperty('width'); mp0.style.removeProperty('height'); mp0.style.removeProperty('max-width'); mp0.style.removeProperty('max-height'); mp0.style.removeProperty('z-index'); }
+                    if (v0) { v0.style.removeProperty('position'); v0.style.removeProperty('inset'); v0.style.removeProperty('left'); v0.style.removeProperty('top'); v0.style.removeProperty('width'); v0.style.removeProperty('height'); v0.style.removeProperty('max-width'); v0.style.removeProperty('max-height'); v0.style.removeProperty('object-fit'); }
+                    window.dispatchEvent(new Event('resize'));
+                  } catch (_) {}
+                  return;
+                }
+                if (existing) return;
                 var style = document.createElement('style');
                 style.id = '__scpYtWatchStyle';
                 style.textContent = [
@@ -2276,7 +2293,8 @@ public partial class VideoWindow : Window
                   if (e.target && e.target.closest && e.target.closest('.ytp-fullscreen-button, .ytp-size-button')) {
                     e.preventDefault();
                     e.stopImmediatePropagation();
-                    chrome.webview.postMessage('TOGGLE_FULLSCREEN');
+                    window.__scpWatchFullBleed = !window.__scpWatchFullBleed;
+                    injectTheaterCss();
                   }
                 } catch (_) {}
               }, true);
@@ -2330,6 +2348,9 @@ public partial class VideoWindow : Window
                     userPaused = true;
                     if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (_) {} }
                     if (v) { v.pause(); v.muted = true; }
+                  } else if (typeof cmd === 'string' && cmd.indexOf('fullscreen:') === 0) {
+                    window.__scpWatchFullBleed = cmd === 'fullscreen:1';
+                    injectTheaterCss();
                   } else if (typeof cmd === 'string' && cmd.indexOf('seek:') === 0) {
                     var sec = parseFloat(cmd.slice(5));
                     if (Number.isFinite(sec)) {
@@ -2383,27 +2404,29 @@ public partial class VideoWindow : Window
                 var v = document.querySelector('video.html5-main-video');
                 if (!v) return;
 
-                // Override YouTube JS inline sizing so video ALWAYS fills 100vw x 100vh edge-to-edge.
-                try {
-                  if (mp) {
-                    mp.style.setProperty('position', 'fixed', 'important');
-                    mp.style.setProperty('inset', '0', 'important');
-                    mp.style.setProperty('width', '100vw', 'important');
-                    mp.style.setProperty('height', '100vh', 'important');
-                    mp.style.setProperty('max-width', 'none', 'important');
-                    mp.style.setProperty('max-height', 'none', 'important');
-                    mp.style.setProperty('z-index', '2147483000', 'important');
-                  }
-                  v.style.setProperty('position', 'absolute', 'important');
-                  v.style.setProperty('inset', '0', 'important');
-                  v.style.setProperty('left', '0', 'important');
-                  v.style.setProperty('top', '0', 'important');
-                  v.style.setProperty('width', '100%', 'important');
-                  v.style.setProperty('height', '100%', 'important');
-                  v.style.setProperty('max-width', 'none', 'important');
-                  v.style.setProperty('max-height', 'none', 'important');
-                  v.style.setProperty('object-fit', 'contain', 'important');
-                } catch (_) {}
+                // Override YouTube JS inline sizing only while full-bleed inside PROGRAM is active.
+                if (window.__scpWatchFullBleed) {
+                  try {
+                    if (mp) {
+                      mp.style.setProperty('position', 'fixed', 'important');
+                      mp.style.setProperty('inset', '0', 'important');
+                      mp.style.setProperty('width', '100vw', 'important');
+                      mp.style.setProperty('height', '100vh', 'important');
+                      mp.style.setProperty('max-width', 'none', 'important');
+                      mp.style.setProperty('max-height', 'none', 'important');
+                      mp.style.setProperty('z-index', '2147483000', 'important');
+                    }
+                    v.style.setProperty('position', 'absolute', 'important');
+                    v.style.setProperty('inset', '0', 'important');
+                    v.style.setProperty('left', '0', 'important');
+                    v.style.setProperty('top', '0', 'important');
+                    v.style.setProperty('width', '100%', 'important');
+                    v.style.setProperty('height', '100%', 'important');
+                    v.style.setProperty('max-width', 'none', 'important');
+                    v.style.setProperty('max-height', 'none', 'important');
+                    v.style.setProperty('object-fit', 'contain', 'important');
+                  } catch (_) {}
+                }
 
                 // Keep MC Talkover / Mute / Master volume enforced even when YouTube restores its saved volume.
                 window.__scpWatchApplyAudio();

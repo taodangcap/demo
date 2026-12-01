@@ -585,11 +585,6 @@ public partial class MainWindow : Window
         }
 
         if (ViewModel is null || string.IsNullOrEmpty(action)) return;
-        if (action.Equals("toggleWindowFullscreen", StringComparison.OrdinalIgnoreCase))
-        {
-            Dispatcher.BeginInvoke(() => BtnKaraokeToggleSecondary_Click(this, new RoutedEventArgs()));
-            return;
-        }
         Dispatcher.BeginInvoke(() => ViewModel.ApplyKaraokeBridgeState(action, title));
     }
 
@@ -754,11 +749,6 @@ public partial class MainWindow : Window
         if (!Dispatcher.CheckAccess())
         {
             Dispatcher.BeginInvoke(() => OnKaraokeStateChanged(action, title));
-            return;
-        }
-        if (action is not null && action.Equals("toggleWindowFullscreen", StringComparison.OrdinalIgnoreCase))
-        {
-            BtnKaraokeToggleSecondary_Click(this, new RoutedEventArgs());
             return;
         }
         ViewModel?.ApplyKaraokeBridgeState(action, title);
