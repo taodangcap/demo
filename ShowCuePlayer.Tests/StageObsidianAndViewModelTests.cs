@@ -404,6 +404,11 @@ public sealed class StageObsidianAndViewModelTests
         Assert.IsTrue(expectedWideHeight < 1080.0);
         Assert.AreEqual(1920.0, wide.Width, 0.01);
         Assert.AreEqual(expectedWideHeight, wide.Height, 0.01);
+
+        // 4:3 host display (e.g. 1024x768 CI VM): 16:9 Fit letterboxes to 1024x576 while Stretch fills 1024x768
+        var vmFit = Views.VideoWindow.ComputeProgramCanvasSize(1024, 768, fullHd, new DpiScale(1.0, 1.0));
+        Assert.AreEqual(1024.0, vmFit.Width, 0.01);
+        Assert.AreEqual(576.0, vmFit.Height, 0.01);
     }
 
     [TestMethod]

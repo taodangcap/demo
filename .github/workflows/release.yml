@@ -31,7 +31,7 @@ jobs:
         run: |
           dotnet restore ShowCuePlayer.sln
           dotnet build ShowCuePlayer.sln -c Release --no-restore -p:Version=${{ steps.version.outputs.value }}
-          dotnet test ShowCuePlayer.Tests/ShowCuePlayer.Tests.csproj -c Release --no-build
+          dotnet test ShowCuePlayer.Tests/ShowCuePlayer.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
 
       - name: Publish self-contained x64
         shell: pwsh

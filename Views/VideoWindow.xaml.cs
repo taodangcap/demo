@@ -174,6 +174,8 @@ public partial class VideoWindow : Window
         return false;
     }
 
+    internal LedOutputProfile CurrentLedProfile => _ledProfile;
+
     public void ApplyLedProfile(LedOutputProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);

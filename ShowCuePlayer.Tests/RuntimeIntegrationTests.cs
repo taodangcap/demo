@@ -1874,26 +1874,39 @@ public sealed class RuntimeIntegrationTests
             {
                 win = new ShowCuePlayer.Views.VideoWindow();
                 win.Show();
-                PumpCurrentDispatcher();
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
 
                 VideoPlayerService.PlaceOffScreen(win);
-                PumpCurrentDispatcher();
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
 
                 VideoPlayerService.PlaceOnScreen(win, primary, showInTaskbar: false, forceFullscreen: true);
-                PumpCurrentDispatcher();
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
                 win.UpdateLayout();
 
                 var dpi = System.Windows.Media.VisualTreeHelper.GetDpi(win);
                 Assert.AreEqual(primary.Bounds.Width / dpi.DpiScaleX, win.Width, 2.0);
                 Assert.AreEqual(primary.Bounds.Height / dpi.DpiScaleY, win.Height, 2.0);
+                // Match LED profile sizing against OutputRoot (on 4:3 CI VMs like 1024x768, 16:9 Fit is 1024x576; on 16:9 screens it fills edge-to-edge).
+                var expectedDefaultCanvas = ShowCuePlayer.Views.VideoWindow.ComputeProgramCanvasSize(
+                    win.OutputRoot.ActualWidth,
+                    win.OutputRoot.ActualHeight,
+                    win.CurrentLedProfile,
+                    dpi);
+                Assert.AreEqual(expectedDefaultCanvas.Width, win.ProgramCanvas.Width, 1.0);
+                Assert.AreEqual(expectedDefaultCanvas.Height, win.ProgramCanvas.Height, 1.0);
+
+                // Stretch scaling fills OutputRoot edge-to-edge regardless of monitor aspect ratio (4:3 CI VMs or 16:9 screens).
+                win.ApplyLedProfile(ShowCuePlayer.Models.LedOutputProfile.CreateCustom("CI Edge Fill", 1920, 1080, ShowCuePlayer.Models.LedScalingMode.Stretch));
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
+                win.UpdateLayout();
                 Assert.AreEqual(win.OutputRoot.ActualWidth, win.ProgramCanvas.Width, 1.0);
                 Assert.AreEqual(win.OutputRoot.ActualHeight, win.ProgramCanvas.Height, 1.0);
 
                 // Transition Windowed -> Fullscreen must never leave ProgramCanvas shrunk at windowed size
                 VideoPlayerService.PlaceWindowedOnScreen(win, primary, activate: false);
-                PumpCurrentDispatcher();
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
                 VideoPlayerService.PlaceOnScreen(win, primary, showInTaskbar: false, forceFullscreen: true);
-                PumpCurrentDispatcher();
+                PumpCurrentDispatcher(System.Windows.Threading.DispatcherPriority.ContextIdle);
                 win.UpdateLayout();
 
                 dpi = System.Windows.Media.VisualTreeHelper.GetDpi(win);
@@ -2048,11 +2061,12 @@ public sealed class RuntimeIntegrationTests
         }
     }
 
-    private static void PumpCurrentDispatcher()
+    private static void PumpCurrentDispatcher(
+        System.Windows.Threading.DispatcherPriority priority = System.Windows.Threading.DispatcherPriority.Background)
     {
         var frame = new System.Windows.Threading.DispatcherFrame();
         System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
-            System.Windows.Threading.DispatcherPriority.Background,
+            priority,
             new Action(() => frame.Continue = false));
         System.Windows.Threading.Dispatcher.PushFrame(frame);
     }
