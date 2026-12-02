@@ -2279,7 +2279,12 @@ public partial class MainWindow : Window
 
     private void UpdateMuteButtonVisual(bool muted)
     {
-        KaraokeMuteIcon.Text = muted ? "🔇" : "🔊";
+        KaraokeMuteIcon.Icon = muted
+            ? FontAwesome.Sharp.IconChar.VolumeMute
+            : FontAwesome.Sharp.IconChar.VolumeUp;
+        KaraokeMuteIcon.Foreground = muted
+            ? (System.Windows.Media.Brush)FindResource("DangerBrush")
+            : (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
         KaraokeMuteButton.ToolTip = muted
             ? "Bật lại âm thanh máy tính (Windows)"
             : "Tắt tiếng máy tính (Windows)";

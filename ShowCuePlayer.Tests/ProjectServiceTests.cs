@@ -333,7 +333,7 @@ public sealed class ProjectServiceTests
         public event EventHandler? WindowCreated { add { } remove { } }
         public event EventHandler? OutputStateChanged { add { } remove { } }
         public Task<bool> PrepareAsync(string filePath) => Task.FromResult(true);
-        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false) => Task.FromResult(true);
+        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false, double startSeconds = 0) => Task.FromResult(true);
         public void Pause() { }
         public void Resume() { }
         public bool Restart(Guid ownerId) => true;
@@ -347,6 +347,7 @@ public sealed class ProjectServiceTests
         public void SetMuted(bool enabled) { }
         public void SetLoop(bool enabled) { }
         public void SetImageStretchMode(System.Windows.Media.Stretch stretch) { }
+        public void SetSlideCaption(string? caption) { }
         public void ShowKaraokeProgram(bool autoResumeMedia = false) { }
         public System.Collections.Generic.List<System.Windows.Forms.Screen> GetAvailableScreens() => new(System.Windows.Forms.Screen.AllScreens);
         public void ApplyLedProfile(LedOutputProfile profile) => ActiveLedProfile = profile;

@@ -99,18 +99,46 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="DeckHorizontalSplitterStyle" TargetType="GridSplitter">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Cursor" Value="SizeNS"/>
+            <Setter Property="ShowsPreview" Value="False"/>
+            <Setter Property="ResizeDirection" Value="Rows"/>
+            <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GridSplitter">
+                        <Grid Background="Transparent">
+                            <Border x:Name="GripPill" Width="56" Height="3" CornerRadius="1.5"
+                                    Background="{StaticResource BorderDefaultBrush}"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="GripPill" Property="Width" Value="84"/>
+                                <Setter TargetName="GripPill" Property="Background" Value="{StaticResource AccentHoverBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
-    <!-- Spacious Top/Bottom Stacked Studio Layout so both Show Cues and Slide Deck use full width cleanly -->
+    <!-- Resizable Top/Bottom Studio Stack (Video/Show Cues on Top, Mixed Slide Deck on Bottom) -->
     <Grid Margin="10">
         <Grid.RowDefinitions>
-            <RowDefinition Height="1.05*" MinHeight="220"/>
-            <RowDefinition Height="10"/>
-            <RowDefinition Height="*" MinHeight="230"/>
+            <RowDefinition Height="1.05*" MinHeight="200"/>
+            <RowDefinition Height="8"/>
+            <RowDefinition Height="*" MinHeight="220"/>
         </Grid.RowDefinitions>
 
         <!-- ══════════════════════════════════════════════════════════════════ -->
-        <!-- TOP PANEL: PLAN 4 SHOW CUE + VIDEO LÊN PROGRAM                   -->
+        <!-- TOP PANEL: VIDEO LÊN PROGRAM & SHOW CUE TIMELINE                  -->
         <!-- ══════════════════════════════════════════════════════════════════ -->
         <Border Grid.Row="0" Style="{StaticResource ObsidianSurfaceCardStyle}"
                 AllowDrop="True" DragOver="ShowCuesPanel_DragOver" Drop="ShowCuesPanel_Drop">
@@ -120,7 +148,7 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <!-- Unified Header + Filter + Add Actions -->
+                <!-- Unified Header + Filter + AutoNext + Add Actions -->
                 <Border Grid.Row="0" Background="{StaticResource BgBaseBrush}"
                         BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
                         Padding="12,0">
@@ -132,7 +160,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
                             <fa:IconBlock Icon="Film" FontSize="13" Foreground="{StaticResource AccentHoverBrush}"
                                           VerticalAlignment="Center" Margin="0,0,8,0"/>
                             <TextBlock Text="VIDEO &amp; SHOW CUE"
@@ -196,8 +224,18 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Right Add & Stop Buttons -->
+                        <!-- Right Auto-Next + Add & Stop Buttons -->
                         <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ToggleButton Height="30" Margin="0,0,6,0" Padding="9,0"
+                                          IsChecked="{Binding VideoCueAutoNext, Mode=TwoWay}"
+                                          Style="{StaticResource DeckPillToggleStyle}"
+                                          ToolTip="Bật hàng chờ Video nối tiếp: hết Video này tự chuyển sang Video tiếp theo trong danh sách">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <fa:IconBlock Icon="StepForward" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBlock Text="Nối tiếp" FontSize="10.5" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </ToggleButton>
+
                             <Button Margin="0,0,6,0" Style="{StaticResource DeckToolbarBtnStyle}"
                                     Background="{StaticResource AccentPrimaryBrush}"
                                     BorderBrush="{StaticResource AccentHoverBrush}"
@@ -251,7 +289,7 @@
                         <TextBlock Text="Chưa có Video hoặc Audio Show Cue"
                                    Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" Margin="0,8,0,3"/>
-                        <TextBlock Text="Bấm + Video / Audio Cue hoặc kéo thả file từ Explorer vào đây · Tự động lưu vào .7zyx"
+                        <TextBlock Text="Bấm + Video / Audio Cue hoặc kéo thả file vào đây · Click đúp để Xem trước, Cắt In/Out &amp; Gán Hotkey"
                                    Foreground="{StaticResource TextMutedBrush}" FontSize="10.5"
                                    TextAlignment="Center" HorizontalAlignment="Center"/>
                     </StackPanel>
@@ -260,7 +298,8 @@
                         <ItemsControl ItemsSource="{Binding FilteredShowCues}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Margin="0,0,0,6" MinHeight="48" CornerRadius="8" BorderThickness="1" ClipToBounds="True">
+                                    <Border Margin="0,0,0,6" MinHeight="48" CornerRadius="8" BorderThickness="1" ClipToBounds="True"
+                                            MouseLeftButtonDown="CueCard_MouseLeftButtonDown">
                                         <Border.Style>
                                             <Style TargetType="Border">
                                                 <Setter Property="Background" Value="{StaticResource BgPanelBrush}"/>
@@ -278,6 +317,19 @@
                                             </Style>
                                         </Border.Style>
 
+                                        <Border.ContextMenu>
+                                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                <MenuItem Header="Phát ngay (Cut)" Click="CuePlayCut_Click"/>
+                                                <MenuItem Header="Chuyển cảnh êm (Fade)" Click="CuePlayFade_Click"/>
+                                                <MenuItem Header="Tạm dừng / Tiếp tục" Click="CueToggle_Click"/>
+                                                <MenuItem Header="Dừng Cue" Click="CueStop_Click"/>
+                                                <Separator/>
+                                                <MenuItem Header="Xem trước, Cắt đoạn &amp; Sửa nhãn…" Click="CueEdit_Click"/>
+                                                <Separator/>
+                                                <MenuItem Header="Xóa Cue" Foreground="#FCA5A5" Click="CueRemove_Click"/>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
+
                                         <Grid>
                                             <!-- Progress Wash -->
                                             <Border RenderTransformOrigin="0,0.5" IsHitTestVisible="False">
@@ -293,6 +345,32 @@
                                                             </DataTrigger>
                                                             <DataTrigger Binding="{Binding IsPaused}" Value="True">
                                                                 <Setter Property="Background" Value="#22F59E0B"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                            </Border>
+
+                                            <!-- Left Custom Accent Color Strip -->
+                                            <Border Width="3.5" HorizontalAlignment="Left" IsHitTestVisible="False">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="Transparent"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding AccentColorHex}" Value="#3B82F6">
+                                                                <Setter Property="Background" Value="#3B82F6"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding AccentColorHex}" Value="#10B981">
+                                                                <Setter Property="Background" Value="#10B981"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding AccentColorHex}" Value="#F59E0B">
+                                                                <Setter Property="Background" Value="#F59E0B"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding AccentColorHex}" Value="#8B5CF6">
+                                                                <Setter Property="Background" Value="#8B5CF6"/>
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding AccentColorHex}" Value="#EF4444">
+                                                                <Setter Property="Background" Value="#EF4444"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
@@ -320,7 +398,7 @@
                                                 </Border.Style>
                                             </Border>
 
-                                            <!-- Clean Single-Line Studio Row -->
+                                            <!-- Clean Studio Row -->
                                             <Grid Margin="10,6">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="Auto"/>
@@ -367,7 +445,7 @@
                                                     </Button>
                                                 </StackPanel>
 
-                                                <!-- Kind Pill -->
+                                                <!-- Category / Kind Pill -->
                                                 <Border Grid.Column="1" CornerRadius="5" Padding="7,3" Margin="0,0,10,0"
                                                         VerticalAlignment="Center" BorderThickness="1">
                                                     <Border.Style>
@@ -382,14 +460,12 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Border.Style>
-                                                    <TextBlock FontSize="9.5" FontWeight="Bold">
+                                                    <TextBlock Text="{Binding CategoryDisplay}" FontSize="9.5" FontWeight="Bold">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
-                                                                <Setter Property="Text" Value="VIDEO"/>
                                                                 <Setter Property="Foreground" Value="#93C5FD"/>
                                                                 <Style.Triggers>
                                                                     <DataTrigger Binding="{Binding IsAudioCue}" Value="True">
-                                                                        <Setter Property="Text" Value="AUDIO"/>
                                                                         <Setter Property="Foreground" Value="#FCD34D"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
@@ -398,13 +474,37 @@
                                                     </TextBlock>
                                                 </Border>
 
-                                                <!-- Cue Name -->
-                                                <TextBlock Grid.Column="2" Text="{Binding Name}"
-                                                           Foreground="{StaticResource TextPrimaryBrush}"
-                                                           FontSize="12" FontWeight="SemiBold"
-                                                           VerticalAlignment="Center"
-                                                           TextTrimming="CharacterEllipsis"
-                                                           ToolTip="{Binding FilePath}"/>
+                                                <!-- Cue Name + Trim/Hotkey Metadata -->
+                                                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               Foreground="{StaticResource TextPrimaryBrush}"
+                                                               FontSize="12" FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTip="{Binding FilePath}"/>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                        <Border Background="{StaticResource BgDeepBrush}"
+                                                                BorderBrush="{StaticResource AccentPrimaryBrush}" BorderThickness="1"
+                                                                CornerRadius="4" Padding="5,1" Margin="0,0,5,0"
+                                                                Visibility="{Binding HasTrimRange, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <fa:IconBlock Icon="Cut" FontSize="8" Foreground="#93C5FD" Margin="0,0,4,0"/>
+                                                                <TextBlock Text="{Binding TrimDisplay}" Foreground="#93C5FD"
+                                                                           FontSize="9" FontWeight="Bold"
+                                                                           Style="{StaticResource TabularNumberTextStyle}"/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Background="{StaticResource BgDeepBrush}"
+                                                                BorderBrush="{StaticResource BorderDefaultBrush}" BorderThickness="1"
+                                                                CornerRadius="4" Padding="5,1" Margin="0,0,5,0"
+                                                                Visibility="{Binding HasHotkey, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                            <TextBlock Text="{Binding HotkeyText}" Foreground="#FCD34D"
+                                                                       FontFamily="Consolas" FontSize="9" FontWeight="Bold"/>
+                                                        </Border>
+                                                        <TextBlock Text="{Binding Notes}" Foreground="{StaticResource TextMutedBrush}"
+                                                                   FontSize="10" TextTrimming="CharacterEllipsis" MaxWidth="220"
+                                                                   VerticalAlignment="Center" ToolTip="{Binding Notes}"/>
+                                                    </StackPanel>
+                                                </StackPanel>
 
                                                 <!-- Countdown Clock -->
                                                 <TextBlock Grid.Column="3" Text="{Binding RemainingDisplay}"
@@ -426,7 +526,7 @@
                                                     </TextBlock.Style>
                                                 </TextBlock>
 
-                                                <!-- Options: Volume + Loop + Return to KTV (fixed slot keeps sliders/clocks vertically aligned) -->
+                                                <!-- Options: Volume + Loop + Return to KTV -->
                                                 <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
                                                     <Slider Width="64" Minimum="0" Maximum="1" Value="{Binding Volume, Mode=TwoWay}"
                                                             IsMoveToPointEnabled="True" VerticalAlignment="Center" Margin="0,0,8,0"
@@ -453,8 +553,13 @@
                                                     </Grid>
                                                 </StackPanel>
 
-                                                <!-- Ghost Reorder / Delete -->
+                                                <!-- Ghost Edit / Reorder / Delete -->
                                                 <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Style="{StaticResource RowGhostIconButtonStyle}"
+                                                            Tag="{Binding}" Click="BtnEditShowCue_Click"
+                                                            ToolTip="Xem trước, cắt điểm Vào/Ra, đổi màu &amp; gán Hotkey">
+                                                        <fa:IconBlock Icon="SlidersH" FontSize="9.5"/>
+                                                    </Button>
                                                     <Button Style="{StaticResource RowGhostIconButtonStyle}"
                                                             Command="{Binding DataContext.MoveShowCueUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                             CommandParameter="{Binding}" ToolTip="Di chuyển lên">
@@ -483,15 +588,20 @@
             </Grid>
         </Border>
 
+        <!-- Resizable Horizontal Studio Grip Splitter -->
+        <GridSplitter Grid.Row="1" Style="{StaticResource DeckHorizontalSplitterStyle}"
+                      ToolTip="Kéo để chia lại chiều cao giữa Video/Show Cue và Slide Program"/>
+
         <!-- ══════════════════════════════════════════════════════════════════ -->
-        <!-- BOTTOM PANEL: CHẠY SLIDE ẢNH SÂN KHẤU LÊN PROGRAM                -->
+        <!-- BOTTOM PANEL: MIXED ẢNH & VIDEO SLIDE PROGRAM + NHẠC NỀN          -->
         <!-- ══════════════════════════════════════════════════════════════════ -->
         <Border Grid.Row="2" Style="{StaticResource ObsidianSurfaceCardStyle}"
                 AllowDrop="True" DragOver="SlidePanel_DragOver" Drop="SlidePanel_Drop">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="44"/>
-                    <RowDefinition Height="42"/>
+                    <RowDefinition Height="40"/>
+                    <RowDefinition Height="36"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
@@ -507,7 +617,7 @@
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <fa:IconBlock Icon="Images" FontSize="13" Foreground="{StaticResource LiveEmeraldBrush}"
                                           VerticalAlignment="Center" Margin="0,0,8,0"/>
-                            <TextBlock Text="SLIDE ẢNH PROGRAM"
+                            <TextBlock Text="SLIDE PROGRAM"
                                        Foreground="{StaticResource TextPrimaryBrush}"
                                        FontSize="12" FontWeight="Bold" VerticalAlignment="Center"/>
                             <Border Background="{StaticResource BgDeepBrush}"
@@ -525,15 +635,15 @@
                             <Button Margin="0,0,6,0" Style="{StaticResource DeckToolbarBtnStyle}"
                                     Foreground="#6EE7B7"
                                     Command="{Binding AddSlideFilesCommand}"
-                                    ToolTip="Thêm ảnh (.jpg, .png, .webp, .bmp)">
+                                    ToolTip="Thêm Ảnh (.jpg, .png...) hoặc Video Clip (.mp4, .mov...) xen kẽ vào Slide Deck">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <fa:IconBlock Icon="Plus" FontSize="10" Foreground="#6EE7B7" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                    <TextBlock Text="Thêm Ảnh" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Ảnh / Video" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
                             <Button Margin="0,0,6,0" Style="{StaticResource DeckToolbarBtnStyle}"
                                     Command="{Binding AddSlideFolderCommand}"
-                                    ToolTip="Nạp toàn bộ ảnh trong một thư mục">
+                                    ToolTip="Nạp toàn bộ Ảnh và Video trong một thư mục">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <fa:IconBlock Icon="FolderOpen" FontSize="10.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
                                     <TextBlock Text="Thư mục" VerticalAlignment="Center"/>
@@ -542,17 +652,17 @@
                             <Button Width="30" Padding="0" Style="{StaticResource DeckToolbarBtnStyle}"
                                     Foreground="#FCA5A5"
                                     Command="{Binding ClearSlideItemsCommand}"
-                                    ToolTip="Xóa toàn bộ ảnh Slide">
+                                    ToolTip="Xóa toàn bộ Slide">
                                 <fa:IconBlock Icon="TrashAlt" FontSize="10.5" Foreground="#FCA5A5"/>
                             </Button>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <!-- Responsive Slide Transport & Timing Bar -->
+                <!-- Slide Transport & Timing Bar -->
                 <Border Grid.Row="1" Background="{StaticResource BgPanelBrush}"
                         BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-                        Padding="12,6">
+                        Padding="12,5">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
@@ -605,7 +715,7 @@
                             </Button>
                         </StackPanel>
 
-                        <!-- Right Timing + Pills -->
+                        <!-- Right Timing + Mode Pills -->
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,6,0">
                                 <TextBlock Text="Mỗi ảnh" Foreground="{StaticResource TextSecondaryBrush}"
@@ -638,7 +748,7 @@
                                 </StackPanel>
                             </ToggleButton>
                             <ToggleButton Margin="0,0,4,0" Padding="8,0" IsChecked="{Binding SlideSettings.Shuffle, Mode=TwoWay}"
-                                          Style="{StaticResource DeckPillToggleStyle}" ToolTip="Phát ngẫu nhiên các ảnh">
+                                          Style="{StaticResource DeckPillToggleStyle}" ToolTip="Phát ngẫu nhiên các slide">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <fa:IconBlock Icon="Random" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
                                     <TextBlock Text="Trộn" FontSize="10" VerticalAlignment="Center"/>
@@ -653,15 +763,52 @@
                             </ToggleButton>
                             <ToggleButton Padding="8,0" IsChecked="{Binding SlideSettings.ReturnToKaraokeOnEnd, Mode=TwoWay}"
                                           Style="{StaticResource DeckPillToggleStyle}"
-                                          ToolTip="Khi tắt Lặp và chạy hết ảnh cuối sẽ tự quay về Karaoke">
+                                          ToolTip="Khi tắt Lặp và chạy hết slide cuối sẽ tự quay về Karaoke">
                                 <TextBlock Text="Hết → KTV" FontSize="10" VerticalAlignment="Center"/>
                             </ToggleButton>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <!-- Spacious Adaptive Thumbnail Grid -->
-                <Grid Grid.Row="2" Background="{StaticResource BgDeepBrush}">
+                <!-- Broadcast Linked Audio Cue & Lower-Third Caption Sub-bar -->
+                <Border Grid.Row="2" Background="{StaticResource BgBaseBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+                        Padding="12,4">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <fa:IconBlock Icon="Music" FontSize="10.5" Foreground="{StaticResource AmberBrush}"
+                                          VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBlock Text="Nhạc nền Slide" Foreground="{StaticResource TextSecondaryBrush}"
+                                       FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <ComboBox Width="210" Height="26" Style="{StaticResource DeckIntervalComboStyle}"
+                                      ItemsSource="{Binding LinkedAudioCueChoices}"
+                                      SelectedItem="{Binding SelectedLinkedAudioCue, Mode=TwoWay}"
+                                      DisplayMemberPath="Name"
+                                      ToolTip="Tự động Fade-In Audio Cue này khi bắt đầu chạy Slide và Fade-Out khi thoát Slide"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ToggleButton Height="26" Padding="8,0"
+                                          IsChecked="{Binding SlideSettings.ShowCaptionsOnProgram, Mode=TwoWay}"
+                                          Style="{StaticResource DeckPillToggleStyle}"
+                                          ToolTip="Hiện thanh chú thích Lower-Third trên màn hình TV nếu Slide có chú thích">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <fa:IconBlock Icon="ClosedCaptioning" FontSize="10" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBlock Text="Chú thích TV" FontSize="10" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </ToggleButton>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- Spacious Adaptive Mixed Image & Video Slide Thumbnail Grid -->
+                <Grid Grid.Row="3" Background="{StaticResource BgDeepBrush}">
                     <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20">
                         <StackPanel.Style>
                             <Style TargetType="StackPanel">
@@ -675,10 +822,10 @@
                         </StackPanel.Style>
                         <fa:IconBlock Icon="PhotoFilm" FontSize="28" Foreground="{StaticResource BorderStrongBrush}"
                                       HorizontalAlignment="Center"/>
-                        <TextBlock Text="Chưa có ảnh trình chiếu Slide"
+                        <TextBlock Text="Chưa có Ảnh hoặc Video Slide"
                                    Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" FontWeight="SemiBold"
                                    HorizontalAlignment="Center" Margin="0,8,0,3"/>
-                        <TextBlock Text="Thêm ảnh hoặc kéo thả thư mục ảnh vào đây · Bấm ảnh bất kỳ để chuyển crossfade 400ms lên TV"
+                        <TextBlock Text="Thêm Ảnh hoặc Video Clip · Bấm thẻ bất kỳ để đẩy ngay lên TV"
                                    Foreground="{StaticResource TextMutedBrush}" FontSize="10.5"
                                    TextAlignment="Center" HorizontalAlignment="Center"/>
                     </StackPanel>
@@ -692,7 +839,7 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Width="154" Height="114" Margin="0,0,8,8"
+                                    <Border Width="162" Height="122" Margin="0,0,8,8"
                                             CornerRadius="8" BorderThickness="1.5" ClipToBounds="True" Cursor="Hand"
                                             MouseLeftButtonUp="SlideCard_MouseLeftButtonUp">
                                         <Border.Style>
@@ -708,26 +855,67 @@
                                             </Style>
                                         </Border.Style>
 
+                                        <Border.ContextMenu>
+                                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                                <MenuItem Header="Chiếu Slide này lên TV" Click="SlideJump_Click"/>
+                                                <MenuItem Header="Chỉnh sửa chú thích &amp; thời lượng…" Click="SlideEdit_Click"/>
+                                                <Separator/>
+                                                <MenuItem Header="Xóa slide" Foreground="#FCA5A5" Click="SlideRemove_Click"/>
+                                            </ContextMenu>
+                                        </Border.ContextMenu>
+
                                         <Grid>
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="*"/>
-                                                <RowDefinition Height="26"/>
+                                                <RowDefinition Height="28"/>
                                             </Grid.RowDefinitions>
 
-                                            <!-- 16:9 Image Frame -->
+                                            <!-- 16:9 Media Frame (Image or Video Clip placeholder) -->
                                             <Grid Grid.Row="0" Background="#000000">
+                                                <fa:IconBlock Icon="Video" FontSize="24"
+                                                              Foreground="{StaticResource AccentHoverBrush}"
+                                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                              Visibility="{Binding IsVideoSlide, Converter={StaticResource BoolToVisibilityConverter}}"/>
                                                 <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
                                                        RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="5"
-                                                        Background="#B8121417" CornerRadius="4" Padding="5,1">
-                                                    <TextBlock Text="{Binding SlideNumber, StringFormat=#{0}}"
-                                                               Foreground="White" FontSize="9.5" FontWeight="Bold"
-                                                               Style="{StaticResource TabularNumberTextStyle}"/>
-                                                </Border>
+
+                                                <!-- Top-Left Index + Optional VIDEO Chip -->
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="5">
+                                                    <Border Background="#CC121417" CornerRadius="4" Padding="5,1" Margin="0,0,4,0">
+                                                        <TextBlock Text="{Binding SlideNumber, StringFormat=#{0}}"
+                                                                   Foreground="White" FontSize="9.5" FontWeight="Bold"
+                                                                   Style="{StaticResource TabularNumberTextStyle}"/>
+                                                    </Border>
+                                                    <Border Background="{StaticResource AccentSubtleBrush}"
+                                                            BorderBrush="{StaticResource AccentPrimaryBrush}" BorderThickness="1"
+                                                            CornerRadius="4" Padding="5,1"
+                                                            Visibility="{Binding IsVideoSlide, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                        <TextBlock Text="VIDEO" Foreground="#93C5FD" FontSize="8.5" FontWeight="Bold"/>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- Top-Right ON AIR Badge -->
                                                 <Border HorizontalAlignment="Right" VerticalAlignment="Top" Margin="5"
                                                         Background="{StaticResource LiveEmeraldBrush}" CornerRadius="4" Padding="6,1"
                                                         Visibility="{Binding IsActive, Converter={StaticResource BoolToVisibilityConverter}}">
                                                     <TextBlock Text="ON AIR" Foreground="#0A1812" FontSize="8.5" FontWeight="Bold"/>
+                                                </Border>
+
+                                                <!-- Bottom-Left Duration Override + Bottom-Right Caption Indicator -->
+                                                <Border HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="5"
+                                                        Background="#CC1A1308" BorderBrush="{StaticResource AmberBorderBrush}" BorderThickness="1"
+                                                        CornerRadius="4" Padding="5,1"
+                                                        Visibility="{Binding HasDurationOverride, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <TextBlock Text="{Binding OverrideBadgeText}" Foreground="#FCD34D"
+                                                               FontSize="8.5" FontWeight="Bold"
+                                                               Style="{StaticResource TabularNumberTextStyle}"/>
+                                                </Border>
+                                                <Border HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="5"
+                                                        Background="#CC121417" BorderBrush="{StaticResource BorderDefaultBrush}" BorderThickness="1"
+                                                        CornerRadius="4" Padding="5,2"
+                                                        ToolTip="{Binding Caption}"
+                                                        Visibility="{Binding HasCaption, Converter={StaticResource BoolToVisibilityConverter}}">
+                                                    <fa:IconBlock Icon="ClosedCaptioning" FontSize="9" Foreground="#E0F2FE"/>
                                                 </Border>
                                             </Grid>
 
@@ -743,6 +931,11 @@
                                                            TextTrimming="CharacterEllipsis"
                                                            ToolTip="{Binding FilePath}"/>
                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <Button Width="18" Height="18" Style="{StaticResource RowGhostIconButtonStyle}"
+                                                            Tag="{Binding}" Click="BtnEditSlide_Click"
+                                                            ToolTip="Sửa tiêu đề, chú thích TV &amp; thời lượng riêng">
+                                                        <fa:IconBlock Icon="Pen" FontSize="8"/>
+                                                    </Button>
                                                     <Button Width="18" Height="18" Style="{StaticResource RowGhostIconButtonStyle}"
                                                             Command="{Binding DataContext.MoveSlideUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                             CommandParameter="{Binding}" ToolTip="Lên trước">

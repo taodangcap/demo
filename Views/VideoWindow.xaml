@@ -134,6 +134,31 @@
                     Visibility="{Binding Visibility, ElementName=KaraokeWebView}"
                     Panel.ZIndex="100"/>
 
+            <!-- Sleek Slide Lower-Third Caption (subtle frosted obsidian pill) -->
+            <Border x:Name="SlideCaptionOverlay"
+                    Panel.ZIndex="115"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom"
+                    Margin="44,0,44,36"
+                    Padding="16,10,20,10"
+                    CornerRadius="8"
+                    Background="#CC121417"
+                    BorderBrush="#38FFFFFF"
+                    BorderThickness="1"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="4" CornerRadius="2" Background="#3B82F6" Margin="0,2,14,2"/>
+                    <TextBlock x:Name="SlideCaptionText"
+                               Foreground="#F8FAFC"
+                               FontSize="24"
+                               FontWeight="SemiBold"
+                               FontFamily="Segoe UI Variable, Segoe UI, Arial"
+                               TextWrapping="Wrap"
+                               MaxWidth="1120"/>
+                </StackPanel>
+            </Border>
+
             <StackPanel x:Name="IdlePanel"
                         HorizontalAlignment="Center"
                         VerticalAlignment="Center"

@@ -99,7 +99,9 @@ public class ProjectModel
     public KaraokeSessionSnapshot? KaraokeState { get; set; }
     /// <summary>Plan 4 Video/Audio Show Cues and Intro/Sponsor clips.</summary>
     public List<ShowStageCueItem> ShowStageCues { get; set; } = new();
-    /// <summary>Program Slideshow deck image items.</summary>
+    /// <summary>Auto-advance sequentially through Video Cues when one finishes.</summary>
+    public bool VideoCueAutoNext { get; set; }
+    /// <summary>Program Slideshow deck image/video items.</summary>
     public List<ShowSlideItem> SlideItems { get; set; } = new();
     /// <summary>Program Slideshow deck timing/loop configuration.</summary>
     public ShowSlideDeckSettings SlideSettings { get; set; } = new();

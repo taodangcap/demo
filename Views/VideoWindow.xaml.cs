@@ -1347,6 +1347,23 @@ public partial class VideoWindow : Window
         ImageBack.Stretch = stretch;
     }
 
+    public void SetSlideCaption(string? caption)
+    {
+        SlideCaptionOverlay.BeginAnimation(OpacityProperty, null);
+        if (string.IsNullOrWhiteSpace(caption))
+        {
+            SlideCaptionOverlay.Opacity = 0;
+            SlideCaptionOverlay.Visibility = Visibility.Collapsed;
+            SlideCaptionText.Text = string.Empty;
+            return;
+        }
+
+        SlideCaptionText.Text = caption.Trim();
+        SlideCaptionOverlay.Opacity = 0;
+        SlideCaptionOverlay.Visibility = Visibility.Visible;
+        SlideCaptionOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
+    }
+
     public void ShowKaraokeProgram(bool autoResumeMedia = false)
     {
         CancelPendingLocalMediaStart();
@@ -1354,6 +1371,7 @@ public partial class VideoWindow : Window
         StopImageTimer();
         _isImageActive = false;
         HideImages();
+        SetSlideCaption(null);
         IdlePanel.Visibility = Visibility.Collapsed;
         _karaokeHiddenForOverlay = false;
         KaraokeWebView.Visibility = Visibility.Visible;
@@ -1368,7 +1386,7 @@ public partial class VideoWindow : Window
         RefreshProgramLayout();
     }
 
-    public async Task<bool> PlayAsync(string filePath, double volume, bool loop)
+    public async Task<bool> PlayAsync(string filePath, double volume, bool loop, double startSeconds = 0)
     {
         var operationId = ++_localMediaOperationId;
         _pendingLocalMediaStart?.TrySetResult(false);
@@ -1377,7 +1395,7 @@ public partial class VideoWindow : Window
         {
             if (operationId != _localMediaOperationId || _isFrozen)
                 return false;
-            var started = await PlayOwnedAsync(filePath, volume, loop);
+            var started = await PlayOwnedAsync(filePath, volume, loop, startSeconds);
             if (operationId == _localMediaOperationId && !_isFrozen)
                 return started;
 
@@ -1391,7 +1409,7 @@ public partial class VideoWindow : Window
         }
     }
 
-    private async Task<bool> PlayOwnedAsync(string filePath, double volume, bool loop)
+    private async Task<bool> PlayOwnedAsync(string filePath, double volume, bool loop, double startSeconds = 0)
     {
         _isLooping = loop;
 
@@ -1413,6 +1431,7 @@ public partial class VideoWindow : Window
         KaraokeWebView.Visibility = Visibility.Collapsed;
         _isKaraokePlaying = false;
         IdlePanel.Visibility = Visibility.Collapsed;
+        SetSlideCaption(null);
 
         StopImageTimer();
         _isImageActive = false;
@@ -1452,6 +1471,14 @@ public partial class VideoWindow : Window
                 Player.Visibility = Visibility.Collapsed;
                 _isLocalMediaPlaying = false;
                 return false;
+            }
+
+            if (startSeconds > 0.05)
+            {
+                var maxStart = Player.NaturalDuration.HasTimeSpan
+                    ? Math.Max(0, Player.NaturalDuration.TimeSpan.TotalSeconds - 0.1)
+                    : startSeconds;
+                Player.Position = TimeSpan.FromSeconds(Math.Min(startSeconds, maxStart));
             }
 
             _isLocalMediaPlaying = true;
@@ -1631,6 +1658,7 @@ public partial class VideoWindow : Window
         Player.Visibility = Visibility.Collapsed;
         _isLocalMediaPlaying = false;
         HideImages();
+        SetSlideCaption(null);
         _resumeMediaAfterFreeze = false;
         _resumeImageAfterFreeze = false;
         _resumeKaraokeAfterFreeze = false;

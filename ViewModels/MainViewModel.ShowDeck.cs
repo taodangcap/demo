@@ -1,7 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Win32;
 using ShowCuePlayer.AudioEngine;
 using ShowCuePlayer.Models;
 using ShowCuePlayer.Services;
@@ -18,9 +17,17 @@ public sealed partial class MainViewModel
     private readonly Guid _slideProgramOwnerId = Guid.NewGuid();
     private readonly Dictionary<Guid, int> _activeShowAudioHandles = new();
     private readonly Dictionary<int, Guid> _showAudioHandleToCueId = new();
+    private readonly List<Guid> _registeredShowCueHotkeys = new();
     private readonly SemaphoreSlim _showDeckMediaGate = new(1, 1);
     private readonly Random _slideShuffleRandom = new();
     private readonly List<int> _slideRecentHistory = new();
+    private readonly ShowStageCueItem _noLinkedAudioSentinel = new()
+    {
+        Id = Guid.Empty,
+        Name = "Không kèm nhạc nền",
+        Kind = ShowCueKind.Audio
+    };
+
     private System.Windows.Threading.DispatcherTimer? _showDeckTicker;
     private CancellationTokenSource? _showMetadataCts;
     private long _slideOperationVersion;
@@ -28,15 +35,22 @@ public sealed partial class MainViewModel
     private double _slideDurationSecondsForCurrent = 5.0;
     private DateTimeOffset _lastSlideTickUtc = DateTimeOffset.UtcNow;
     private double _showDuckMultiplier = 1.0;
+    private bool _isCurrentSlideVideo;
+    private Guid? _autoStartedLinkedAudioCueId;
+    private bool _handlingVideoEndTransition;
 
     public ObservableCollection<ShowStageCueItem> ShowStageCues { get; } = new();
     public ObservableCollection<ShowStageCueItem> FilteredShowCues { get; } = new();
     public ObservableCollection<ShowSlideItem> SlideItems { get; } = new();
+    public ObservableCollection<ShowStageCueItem> LinkedAudioCueChoices { get; } = new();
 
     public IReadOnlyList<double> SlideIntervalPresets { get; } = new double[] { 3, 5, 8, 10, 15, 30 };
 
     [ObservableProperty]
     private ShowSlideDeckSettings _slideSettings = new();
+
+    [ObservableProperty]
+    private bool _videoCueAutoNext;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsKaraokeDeckTab))]
@@ -54,29 +68,42 @@ public sealed partial class MainViewModel
     [NotifyPropertyChangedFor(nameof(IsNonKaraokeOnProgram))]
     [NotifyPropertyChangedFor(nameof(IsLocalVideoOnProgram))]
     [NotifyPropertyChangedFor(nameof(IsSlideOnProgram))]
+    [NotifyPropertyChangedFor(nameof(HeaderWorkspaceBadgeText))]
+    [NotifyPropertyChangedFor(nameof(HeaderWorkspaceBadgeState))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingVisualState))]
     private ShowProgramSourceKind _activeProgramSource = ShowProgramSourceKind.Karaoke;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingVisualState))]
     private ShowStageCueItem? _activeVideoCue;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SlideStatusSummaryText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
     private ShowSlideItem? _activeSlideItem;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SlideStatusSummaryText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingVisualState))]
     private bool _isSlidePlaying;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SlideStatusSummaryText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingVisualState))]
     private bool _isSlidePaused;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SlideStatusSummaryText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
     private int _currentSlideIndex = -1;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SlideStatusSummaryText))]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
     private double _slideCountdownRemainingSeconds;
 
     [ObservableProperty]
@@ -114,17 +141,87 @@ public sealed partial class MainViewModel
     public bool HasSlideItems => SlideItems.Count > 0;
     public string SlideCountText => $"{SlideItems.Count}";
 
+    public string HeaderWorkspaceBadgeText => ActiveProgramSource switch
+    {
+        ShowProgramSourceKind.LocalVideo => "VIDEO · SHOW",
+        ShowProgramSourceKind.Slide => "SLIDE SHOW",
+        _ => "KARAOKE"
+    };
+
+    public string HeaderWorkspaceBadgeState => ActiveProgramSource switch
+    {
+        ShowProgramSourceKind.LocalVideo => "Video",
+        ShowProgramSourceKind.Slide => "Slide",
+        _ => "Karaoke"
+    };
+
+    public string HeaderNowPlayingText
+    {
+        get
+        {
+            if (ActiveProgramSource == ShowProgramSourceKind.LocalVideo && ActiveVideoCue is { } v)
+                return $"{v.Name} ({v.RemainingDisplay})";
+            if (ActiveProgramSource == ShowProgramSourceKind.Slide && ActiveSlideItem is { } s)
+                return $"{SlideStatusSummaryText} · {s.Title}";
+            return KaraokeNowTitle;
+        }
+    }
+
+    public string HeaderNowPlayingVisualState
+    {
+        get
+        {
+            if (ActiveProgramSource == ShowProgramSourceKind.LocalVideo)
+            {
+                if (ActiveVideoCue is { IsPlaying: true }) return "Playing";
+                if (ActiveVideoCue is { IsPaused: true }) return "Paused";
+                return "Idle";
+            }
+            if (ActiveProgramSource == ShowProgramSourceKind.Slide && IsSlidePlaying)
+                return IsSlidePaused ? "Paused" : "Playing";
+            return KaraokePlaybackVisualState;
+        }
+    }
+
+    public ShowStageCueItem SelectedLinkedAudioCue
+    {
+        get
+        {
+            var id = SlideSettings.LinkedAudioCueId;
+            if (id is Guid g && g != Guid.Empty)
+            {
+                var found = LinkedAudioCueChoices.FirstOrDefault(c => c.Id == g);
+                if (found is not null) return found;
+            }
+            return _noLinkedAudioSentinel;
+        }
+        set
+        {
+            var nextId = value is { Id: var id } && id != Guid.Empty ? id : (Guid?)null;
+            if (SlideSettings.LinkedAudioCueId == nextId) return;
+            SlideSettings.LinkedAudioCueId = nextId;
+            OnPropertyChanged(nameof(SelectedLinkedAudioCue));
+            ScheduleProjectAutoSave();
+        }
+    }
+
     public string SlideStatusSummaryText
     {
         get
         {
             if (SlideItems.Count == 0)
-                return "Chưa có ảnh slide";
+                return "Chưa có slide";
             if (!IsSlidePlaying || CurrentSlideIndex < 0 || CurrentSlideIndex >= SlideItems.Count)
-                return $"Sẵn sàng · {SlideItems.Count} ảnh";
+                return $"Sẵn sàng · {SlideItems.Count} mục";
+            var slide = SlideItems[CurrentSlideIndex];
             var ordinal = $"{CurrentSlideIndex + 1}/{SlideItems.Count}";
             if (IsSlidePaused)
                 return $"Tạm dừng · Slide {ordinal}";
+            if (slide.IsVideoSlide)
+            {
+                var secVid = Math.Max(0, (int)Math.Ceiling(SlideCountdownRemainingSeconds));
+                return $"Video Slide {ordinal} · -{ShowStageCueItem.FormatCompactTime(secVid)}";
+            }
             if (!SlideSettings.AutoAdvance)
                 return $"Thủ công · Slide {ordinal}";
             var sec = Math.Max(0, (int)Math.Ceiling(SlideCountdownRemainingSeconds));
@@ -132,11 +229,17 @@ public sealed partial class MainViewModel
         }
     }
 
+    partial void OnVideoCueAutoNextChanged(bool value)
+    {
+        ScheduleProjectAutoSave();
+    }
+
     private void InitializeShowDeck()
     {
         if (_showDeckInitialized) return;
         _showDeckInitialized = true;
 
+        RefreshLinkedAudioCueOptions();
         SlideSettings.PropertyChanged += OnSlideSettingsPropertyChanged;
         _videoPlayer.MediaEnded += OnShowPlayerMediaEnded;
         _audio.ChannelEnded += OnShowAudioChannelEnded;
@@ -154,6 +257,9 @@ public sealed partial class MainViewModel
         _showDeckTicker?.Stop();
         _showDeckTicker = null;
         Interlocked.Exchange(ref _showMetadataCts, null)?.Cancel();
+        foreach (var id in _registeredShowCueHotkeys)
+            try { _hotkeys.Unregister(id); } catch { /* ignore */ }
+        _registeredShowCueHotkeys.Clear();
         SlideSettings.PropertyChanged -= OnSlideSettingsPropertyChanged;
         _videoPlayer.MediaEnded -= OnShowPlayerMediaEnded;
         _audio.ChannelEnded -= OnShowAudioChannelEnded;
@@ -168,10 +274,14 @@ public sealed partial class MainViewModel
         {
             _videoPlayer.SetImageStretchMode(SlideSettings.StretchFill ? Stretch.UniformToFill : Stretch.Uniform);
         }
+        else if (e.PropertyName == nameof(ShowSlideDeckSettings.ShowCaptionsOnProgram) && ActiveProgramSource == ShowProgramSourceKind.Slide)
+        {
+            _videoPlayer.SetSlideCaption(SlideSettings.ShowCaptionsOnProgram ? ActiveSlideItem?.Caption : null);
+        }
         else if (e.PropertyName == nameof(ShowSlideDeckSettings.AutoAdvance)
                  || e.PropertyName == nameof(ShowSlideDeckSettings.IntervalSeconds))
         {
-            if (ActiveSlideItem is not null && ActiveSlideItem.DurationOverrideSeconds <= 0)
+            if (ActiveSlideItem is not null && !ActiveSlideItem.IsVideoSlide && ActiveSlideItem.DurationOverrideSeconds <= 0)
             {
                 _slideDurationSecondsForCurrent = SlideSettings.IntervalSeconds;
                 SlideCountdownRemainingSeconds = Math.Min(SlideCountdownRemainingSeconds, SlideSettings.IntervalSeconds);
@@ -179,6 +289,7 @@ public sealed partial class MainViewModel
             _lastSlideTickUtc = DateTimeOffset.UtcNow;
         }
         OnPropertyChanged(nameof(SlideStatusSummaryText));
+        OnPropertyChanged(nameof(HeaderNowPlayingText));
         ScheduleProjectAutoSave();
     }
 
@@ -213,7 +324,21 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(ShowStageCueCountText));
     }
 
-    // ─── Add / Manage Video & Audio Cues ──────────────────────────
+    private void RefreshLinkedAudioCueOptions()
+    {
+        var savedId = SlideSettings.LinkedAudioCueId;
+        LinkedAudioCueChoices.Clear();
+        LinkedAudioCueChoices.Add(_noLinkedAudioSentinel);
+        foreach (var audioCue in ShowStageCues.Where(c => c.Kind == ShowCueKind.Audio))
+            LinkedAudioCueChoices.Add(audioCue);
+
+        if (savedId is Guid g && g != Guid.Empty && !LinkedAudioCueChoices.Any(c => c.Id == g))
+            SlideSettings.LinkedAudioCueId = null;
+
+        OnPropertyChanged(nameof(SelectedLinkedAudioCue));
+    }
+
+    // ─── Add / Edit / Hotkeys for Video & Audio Cues ──────────────
 
     [RelayCommand]
     private async Task AddShowVideoFilesAsync()
@@ -285,6 +410,7 @@ public sealed partial class MainViewModel
         if (created.Count == 0) return 0;
         RenumberShowCues();
         RebuildFilteredShowCues();
+        RefreshLinkedAudioCueOptions();
         ScheduleProjectAutoSave();
         await PopulateMissingShowCueDurationsAsync(created);
         return created.Count;
@@ -307,6 +433,8 @@ public sealed partial class MainViewModel
         ShowStageCues.Remove(cue);
         RenumberShowCues();
         RebuildFilteredShowCues();
+        RefreshLinkedAudioCueOptions();
+        SyncShowCueHotkeys();
         ScheduleProjectAutoSave();
     }
 
@@ -325,6 +453,74 @@ public sealed partial class MainViewModel
         ShowStageCues.Move(idx, next);
         RenumberShowCues();
         RebuildFilteredShowCues();
+        RefreshLinkedAudioCueOptions();
+        ScheduleProjectAutoSave();
+    }
+
+    public string? GetShowCueHotkeyConflict(ShowStageCueItem cue, string requested)
+    {
+        if (string.IsNullOrWhiteSpace(requested))
+            return null;
+
+        if (!Helpers.HotkeyUtil.TryParse(requested, out var key, out var modifiers))
+            return "Tổ hợp phím không hợp lệ.";
+
+        var appBinding = Settings.Current.Hotkeys.FirstOrDefault(pair =>
+            !string.IsNullOrWhiteSpace(pair.Value)
+            && string.Equals(pair.Value, requested, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(appBinding.Key))
+        {
+            var actionName = HotkeyActions.Catalog
+                .FirstOrDefault(item => string.Equals(item.Id, appBinding.Key, StringComparison.OrdinalIgnoreCase)).Name;
+            return $"Phím '{requested}' đã được gán cho chức năng: {actionName ?? appBinding.Key}.";
+        }
+
+        var existing = _hotkeys.GetAll().FirstOrDefault(item =>
+            item.CueId != cue.Id && item.Key == key && item.Modifiers == modifiers);
+        if (existing is not null)
+            return $"Phím '{requested}' đang trùng với một hiệu ứng/cue khác.";
+
+        return null;
+    }
+
+    public void SyncShowCueHotkeys()
+    {
+        foreach (var id in _registeredShowCueHotkeys)
+            try { _hotkeys.Unregister(id); } catch { /* ignore */ }
+        _registeredShowCueHotkeys.Clear();
+
+        foreach (var cue in ShowStageCues)
+        {
+            if (string.IsNullOrWhiteSpace(cue.HotkeyText)) continue;
+            if (!Helpers.HotkeyUtil.TryParse(cue.HotkeyText, out var key, out var modifiers)) continue;
+            if (GetShowCueHotkeyConflict(cue, cue.HotkeyText) is not null) continue;
+            if (_hotkeys.Register(cue.Id, cue.HotkeyText, key, modifiers))
+                _registeredShowCueHotkeys.Add(cue.Id);
+        }
+    }
+
+    public void NotifyShowCueEdited(ShowStageCueItem cue)
+    {
+        cue.Normalize();
+        SyncShowCueHotkeys();
+        RefreshLinkedAudioCueOptions();
+        ScheduleProjectAutoSave();
+    }
+
+    public void NotifySlideItemEdited(ShowSlideItem slide)
+    {
+        slide.Normalize();
+        if (ReferenceEquals(ActiveSlideItem, slide) && ActiveProgramSource == ShowProgramSourceKind.Slide)
+        {
+            _videoPlayer.SetSlideCaption(
+                SlideSettings.ShowCaptionsOnProgram && !string.IsNullOrWhiteSpace(slide.Caption)
+                    ? slide.Caption.Trim()
+                    : null);
+            if (!slide.IsVideoSlide)
+                _slideDurationSecondsForCurrent = slide.DurationOverrideSeconds > 0 ? slide.DurationOverrideSeconds : SlideSettings.IntervalSeconds;
+        }
+        OnPropertyChanged(nameof(SlideStatusSummaryText));
+        OnPropertyChanged(nameof(HeaderNowPlayingText));
         ScheduleProjectAutoSave();
     }
 
@@ -424,7 +620,7 @@ public sealed partial class MainViewModel
         try
         {
             EnsureOutputWindowReadyForShowMedia();
-            StopSlideshowInternal(clearActiveSource: false);
+            StopSlideshowInternal(clearActiveSource: false, fadeLinkedAudioOut: true);
 
             var prevVideo = ActiveVideoCue;
             if (prevVideo is not null && !ReferenceEquals(prevVideo, cue))
@@ -434,7 +630,12 @@ public sealed partial class MainViewModel
             if (useFade)
                 await _videoPlayer.FadeProgramMaskAsync(true, halfFadeSec);
 
-            bool started = await _videoPlayer.PlayAsync(cue.Id, cue.FilePath, cue.Volume, cue.Loop);
+            bool started = await _videoPlayer.PlayAsync(
+                cue.Id,
+                cue.FilePath,
+                Math.Clamp(cue.Volume * _showDuckMultiplier, 0, 1),
+                cue.Loop,
+                cue.StartSeconds);
             if (!started)
             {
                 if (useFade) _videoPlayer.ClearProgramTransitionMask();
@@ -443,13 +644,14 @@ public sealed partial class MainViewModel
                 return false;
             }
 
+            _handlingVideoEndTransition = false;
             ActiveVideoCue = cue;
             ActiveProgramSource = ShowProgramSourceKind.LocalVideo;
             IsKaraokeOutputOn = true;
 
             var dur = _videoPlayer.GetDuration();
             if (dur > 0) cue.DurationSeconds = dur;
-            cue.PositionSeconds = 0;
+            cue.UpdatePlaybackProgress(cue.StartSeconds, cue.DurationSeconds);
             cue.IsPaused = false;
             cue.IsPlaying = true;
 
@@ -602,9 +804,15 @@ public sealed partial class MainViewModel
         var duration = _audio.GetDuration(handle);
         if (duration > 0) cue.DurationSeconds = duration;
 
+        if (cue.StartSeconds > 0.05)
+        {
+            var clampStart = duration > 0 ? Math.Min(cue.StartSeconds, Math.Max(0, duration - 0.1)) : cue.StartSeconds;
+            _audio.Seek(handle, clampStart);
+        }
+
         _activeShowAudioHandles[cue.Id] = handle;
         _showAudioHandleToCueId[handle] = cue.Id;
-        _audio.SetLoop(handle, cue.Loop);
+        _audio.SetLoop(handle, cue.Loop && cue.EndSeconds <= cue.StartSeconds + 0.05);
 
         var fade = _services.GetService<IFadeEngine>();
         if (useFade && cue.FadeInSeconds > 0.05 && fade is not null)
@@ -619,8 +827,7 @@ public sealed partial class MainViewModel
             _audio.Play(handle);
         }
 
-        cue.PositionSeconds = 0;
-        cue.PlaybackProgress = 0;
+        cue.UpdatePlaybackProgress(cue.StartSeconds, cue.DurationSeconds);
         cue.IsPaused = false;
         cue.IsPlaying = true;
         StatusMessage = $"🔊 AUDIO CUE → {cue.Name}";
@@ -689,6 +896,7 @@ public sealed partial class MainViewModel
         }
         _activeShowAudioHandles.Clear();
         _showAudioHandleToCueId.Clear();
+        _autoStartedLinkedAudioCueId = null;
         foreach (var cue in ShowStageCues)
         {
             if (cue.Kind == ShowCueKind.Audio)
@@ -742,14 +950,20 @@ public sealed partial class MainViewModel
             if (ReferenceEquals(ActiveVideoCue, cue) && ActiveProgramSource == ShowProgramSourceKind.LocalVideo)
                 _videoPlayer.SetLoop(cue.Loop);
             else if (_activeShowAudioHandles.TryGetValue(cue.Id, out var handle))
-                _audio.SetLoop(handle, cue.Loop);
+                _audio.SetLoop(handle, cue.Loop && cue.EndSeconds <= cue.StartSeconds + 0.05);
             ScheduleProjectAutoSave();
         }
         else if (e.PropertyName is nameof(ShowStageCueItem.ReturnToKaraokeOnEnd)
                  or nameof(ShowStageCueItem.Name)
                  or nameof(ShowStageCueItem.Category)
+                 or nameof(ShowStageCueItem.StartSeconds)
+                 or nameof(ShowStageCueItem.EndSeconds)
+                 or nameof(ShowStageCueItem.AccentColorHex)
+                 or nameof(ShowStageCueItem.Notes)
                  or nameof(ShowStageCueItem.HotkeyText))
         {
+            if (ReferenceEquals(ActiveVideoCue, cue) && e.PropertyName is nameof(ShowStageCueItem.Name) or nameof(ShowStageCueItem.StartSeconds) or nameof(ShowStageCueItem.EndSeconds))
+                OnPropertyChanged(nameof(HeaderNowPlayingText));
             ScheduleProjectAutoSave();
         }
     }
@@ -761,22 +975,22 @@ public sealed partial class MainViewModel
         _audio.Initialize(Settings.Current.AudioDeviceIndex);
     }
 
-    // ─── Slideshow Deck ───────────────────────────────────────────
+    // ─── Slideshow Deck (Mixed Image + Video Slides + Linked Audio) ─
 
     [RelayCommand]
     private void AddSlideFiles()
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
-            Title = "Chọn ảnh để chạy Slide lên PROGRAM",
+            Title = "Chọn ảnh hoặc Video clip ngắn để đưa vào Slide PROGRAM",
             Multiselect = true,
-            Filter = "Tệp Hình Ảnh (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif)|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif|Tất cả tệp (*.*)|*.*"
+            Filter = "Ảnh & Video Slide (*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.mp4;*.mkv;*.mov;*.avi;*.wmv;*.m4v;*.webm)|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.gif;*.mp4;*.mkv;*.mov;*.avi;*.wmv;*.m4v;*.webm|Tất cả tệp (*.*)|*.*"
         };
         if (dialog.ShowDialog() != true) return;
         var count = AddSlideImagesFromPaths(dialog.FileNames);
         StatusMessage = count > 0
-            ? $"Đã thêm {count} ảnh vào Slide Deck"
-            : "Không có tệp ảnh hợp lệ được chọn";
+            ? $"Đã thêm {count} ảnh/clip vào Slide Deck"
+            : "Không có tệp ảnh/video hợp lệ được chọn";
     }
 
     [RelayCommand]
@@ -784,7 +998,7 @@ public sealed partial class MainViewModel
     {
         using var dialog = new System.Windows.Forms.FolderBrowserDialog
         {
-            Description = "Chọn thư mục chứa bộ ảnh sự kiện / đám cưới để chạy Slide",
+            Description = "Chọn thư mục chứa ảnh / video sự kiện để chạy Slide",
             UseDescriptionForTitle = true,
             ShowNewFolderButton = false
         };
@@ -792,13 +1006,13 @@ public sealed partial class MainViewModel
             return;
 
         var files = Directory.EnumerateFiles(dialog.SelectedPath)
-            .Where(MetadataService.IsImageFormat)
+            .Where(MetadataService.IsVideoFormat)
             .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var count = AddSlideImagesFromPaths(files);
         StatusMessage = count > 0
-            ? $"Đã nạp {count} ảnh slide từ thư mục"
-            : "Thư mục không chứa ảnh hợp lệ (.jpg, .png, .webp, .bmp, .gif)";
+            ? $"Đã nạp {count} mục slide từ thư mục"
+            : "Thư mục không chứa ảnh/video hợp lệ";
     }
 
     public int AddSlideImagesFromPaths(IEnumerable<string> paths)
@@ -806,7 +1020,7 @@ public sealed partial class MainViewModel
         int added = 0;
         foreach (var raw in paths ?? Array.Empty<string>())
         {
-            if (string.IsNullOrWhiteSpace(raw) || !File.Exists(raw) || !MetadataService.IsImageFormat(raw))
+            if (string.IsNullOrWhiteSpace(raw) || !File.Exists(raw) || !MetadataService.IsVideoFormat(raw))
                 continue;
 
             var fullPath = Path.GetFullPath(raw);
@@ -838,7 +1052,7 @@ public sealed partial class MainViewModel
     {
         if (SlideItems.Count == 0)
         {
-            StatusMessage = "Chưa có ảnh nào trong Slide Deck · hãy bấm + ẢNH SLIDE";
+            StatusMessage = "Chưa có mục nào trong Slide Deck · hãy bấm + Thêm Ảnh";
             return;
         }
 
@@ -896,12 +1110,19 @@ public sealed partial class MainViewModel
         }
 
         IsSlidePaused = !IsSlidePaused;
+        if (_isCurrentSlideVideo)
+        {
+            if (IsSlidePaused) _videoPlayer.Pause();
+            else _videoPlayer.Resume();
+        }
         _lastSlideTickUtc = DateTimeOffset.UtcNow;
         OnPropertyChanged(nameof(SlideStatusSummaryText));
+        OnPropertyChanged(nameof(HeaderNowPlayingText));
+        OnPropertyChanged(nameof(HeaderNowPlayingVisualState));
         UpdateActiveProgramTransportDisplay();
         StatusMessage = IsSlidePaused
-            ? $"⏸ Tạm dừng chuyển Slide (đang giữ ảnh {CurrentSlideIndex + 1}/{SlideItems.Count})"
-            : $"▶ Tiếp tục tự chạy Slide ({CurrentSlideIndex + 1}/{SlideItems.Count})";
+            ? $"⏸ Tạm dừng chuyển Slide (đang giữ {CurrentSlideIndex + 1}/{SlideItems.Count})"
+            : $"▶ Tiếp tục chạy Slide ({CurrentSlideIndex + 1}/{SlideItems.Count})";
     }
 
     [RelayCommand]
@@ -990,10 +1211,11 @@ public sealed partial class MainViewModel
         var slide = SlideItems[index];
         if (!slide.FileExists)
         {
-            StatusMessage = $"Không tìm thấy ảnh slide: {slide.Title}";
+            StatusMessage = $"Không tìm thấy file slide: {slide.Title}";
             return false;
         }
 
+        bool enteringSlideMode = ActiveProgramSource != ShowProgramSourceKind.Slide;
         var opVersion = Interlocked.Increment(ref _slideOperationVersion);
         await _showDeckMediaGate.WaitAsync();
         try
@@ -1008,28 +1230,51 @@ public sealed partial class MainViewModel
             if (useFade)
                 await _videoPlayer.FadeProgramMaskAsync(true, 0.25);
 
-            _videoPlayer.SetImageStretchMode(SlideSettings.StretchFill ? Stretch.UniformToFill : Stretch.Uniform);
-            bool started = await _videoPlayer.PlayAsync(_slideProgramOwnerId, slide.FilePath, volume: 0, loop: true);
+            bool isVideo = slide.IsVideoSlide;
+            if (!isVideo)
+                _videoPlayer.SetImageStretchMode(SlideSettings.StretchFill ? Stretch.UniformToFill : Stretch.Uniform);
+
+            bool started = await _videoPlayer.PlayAsync(
+                _slideProgramOwnerId,
+                slide.FilePath,
+                volume: isVideo ? SlideSettings.VideoSlideVolume : 0,
+                loop: !isVideo);
             if (!started)
             {
                 if (useFade) _videoPlayer.ClearProgramTransitionMask();
-                StatusMessage = $"Không hiển thị được ảnh slide: {slide.Title}";
+                StatusMessage = $"Không hiển thị được slide: {slide.Title}";
                 return false;
             }
+
+            _videoPlayer.SetSlideCaption(
+                SlideSettings.ShowCaptionsOnProgram && !string.IsNullOrWhiteSpace(slide.Caption)
+                    ? slide.Caption.Trim()
+                    : null);
 
             foreach (var item in SlideItems)
                 item.IsActive = ReferenceEquals(item, slide);
 
+            _isCurrentSlideVideo = isVideo;
             ActiveSlideItem = slide;
             CurrentSlideIndex = index;
             IsSlidePlaying = true;
+            IsSlidePaused = false;
             ActiveProgramSource = ShowProgramSourceKind.Slide;
             IsKaraokeOutputOn = true;
 
-            _slideDurationSecondsForCurrent = slide.DurationOverrideSeconds > 0
-                ? slide.DurationOverrideSeconds
-                : SlideSettings.IntervalSeconds;
-            SlideCountdownRemainingSeconds = _slideDurationSecondsForCurrent;
+            if (isVideo)
+            {
+                var vidDur = Math.Max(0, _videoPlayer.GetDuration());
+                _slideDurationSecondsForCurrent = vidDur > 0 ? vidDur : 1;
+                SlideCountdownRemainingSeconds = vidDur;
+            }
+            else
+            {
+                _slideDurationSecondsForCurrent = slide.DurationOverrideSeconds > 0
+                    ? slide.DurationOverrideSeconds
+                    : SlideSettings.IntervalSeconds;
+                SlideCountdownRemainingSeconds = _slideDurationSecondsForCurrent;
+            }
             _lastSlideTickUtc = DateTimeOffset.UtcNow;
 
             if (!_slideRecentHistory.Contains(index))
@@ -1040,9 +1285,19 @@ public sealed partial class MainViewModel
             if (useFade)
                 await _videoPlayer.FadeProgramMaskAsync(false, 0.25);
 
+            if (enteringSlideMode && SlideSettings.LinkedAudioCueId is Guid linkedId && linkedId != Guid.Empty)
+            {
+                var bgmCue = ShowStageCues.FirstOrDefault(c => c.Id == linkedId && c.Kind == ShowCueKind.Audio);
+                if (bgmCue is not null && !bgmCue.IsPlaying)
+                {
+                    _autoStartedLinkedAudioCueId = linkedId;
+                    _ = StartShowAudioCueAsync(bgmCue, useFade: true);
+                }
+            }
+
             UpdateActiveProgramTransportDisplay();
             RefreshProgramTally();
-            StatusMessage = $"🖼 SLIDE {index + 1}/{SlideItems.Count} · {slide.Title}";
+            StatusMessage = $"SLIDE {index + 1}/{SlideItems.Count} · {slide.Title}";
             return true;
         }
         finally
@@ -1091,6 +1346,12 @@ public sealed partial class MainViewModel
         if (Application.Current is null || string.IsNullOrWhiteSpace(slide.FilePath) || !File.Exists(slide.FilePath))
             return;
 
+        if (slide.IsVideoSlide)
+        {
+            slide.Thumbnail = null;
+            return;
+        }
+
         try
         {
             var bmp = new BitmapImage();
@@ -1124,10 +1385,11 @@ public sealed partial class MainViewModel
             if (useFade)
                 await _videoPlayer.FadeProgramMaskAsync(true, 0.22);
 
-            StopSlideshowInternal(clearActiveSource: false);
+            StopSlideshowInternal(clearActiveSource: false, fadeLinkedAudioOut: true);
             ActiveVideoCue?.ResetPlaybackState();
             ActiveVideoCue = null;
 
+            _videoPlayer.SetSlideCaption(null);
             _videoPlayer.ShowKaraokeProgram(autoResumeMedia: false);
             ActiveProgramSource = ShowProgramSourceKind.Karaoke;
 
@@ -1144,16 +1406,27 @@ public sealed partial class MainViewModel
         }
     }
 
-    private void StopSlideshowInternal(bool clearActiveSource)
+    private void StopSlideshowInternal(bool clearActiveSource, bool fadeLinkedAudioOut = true)
     {
         Interlocked.Increment(ref _slideOperationVersion);
         IsSlidePlaying = false;
         IsSlidePaused = false;
+        _isCurrentSlideVideo = false;
         SlideCountdownRemainingSeconds = 0;
         ActiveSlideItem = null;
         CurrentSlideIndex = -1;
+        _videoPlayer.SetSlideCaption(null);
         foreach (var item in SlideItems)
             item.IsActive = false;
+
+        if (fadeLinkedAudioOut && _autoStartedLinkedAudioCueId is Guid linkedId)
+        {
+            _autoStartedLinkedAudioCueId = null;
+            var bgm = ShowStageCues.FirstOrDefault(c => c.Id == linkedId && c.Kind == ShowCueKind.Audio);
+            if (bgm is not null)
+                _ = StopShowAudioCueAsync(bgm, fadeOut: true);
+        }
+
         if (clearActiveSource && ActiveProgramSource == ShowProgramSourceKind.Slide)
             ActiveProgramSource = ShowProgramSourceKind.Karaoke;
     }
@@ -1171,16 +1444,33 @@ public sealed partial class MainViewModel
     {
         if (_disposed) return;
 
-        // 1. Update active Video Cue live progress
+        // 1. Update active Video Cue live progress + handle Cue Out trim
         if (ActiveProgramSource == ShowProgramSourceKind.LocalVideo && ActiveVideoCue is { } videoCue)
         {
             var pos = Math.Max(0, _videoPlayer.GetPosition());
             var dur = Math.Max(videoCue.DurationSeconds, _videoPlayer.GetDuration());
             videoCue.UpdatePlaybackProgress(pos, dur);
             UpdateActiveProgramTransportDisplay();
+            OnPropertyChanged(nameof(HeaderNowPlayingText));
+
+            if (videoCue.IsPlaying
+                && videoCue.EndSeconds > videoCue.StartSeconds + 0.05
+                && pos >= videoCue.EndSeconds
+                && !_handlingVideoEndTransition)
+            {
+                if (videoCue.Loop)
+                {
+                    _videoPlayer.Seek(videoCue.StartSeconds);
+                }
+                else
+                {
+                    _handlingVideoEndTransition = true;
+                    HandleVideoCueFinished(videoCue);
+                }
+            }
         }
 
-        // 2. Update all active Audio Show Cues live countdowns
+        // 2. Update all active Audio Show Cues live countdowns + Cue Out trim
         foreach (var pair in _activeShowAudioHandles.ToArray())
         {
             var cue = ShowStageCues.FirstOrDefault(c => c.Id == pair.Key);
@@ -1188,25 +1478,40 @@ public sealed partial class MainViewModel
             var pos = Math.Max(0, _audio.GetPosition(pair.Value));
             var dur = Math.Max(cue.DurationSeconds, _audio.GetDuration(pair.Value));
             cue.UpdatePlaybackProgress(pos, dur);
+
+            if (cue.IsPlaying && cue.EndSeconds > cue.StartSeconds + 0.05 && pos >= cue.EndSeconds)
+            {
+                if (cue.Loop)
+                    _audio.Seek(pair.Value, cue.StartSeconds);
+                else
+                    _ = StopShowAudioCueAsync(cue, fadeOut: true);
+            }
         }
 
-        // 3. Advance Slide Deck countdown when AutoAdvance is active
+        // 3. Advance Slide Deck countdown (Image auto-advance or Video Slide live countdown)
         var now = DateTimeOffset.UtcNow;
         var dt = Math.Clamp((now - _lastSlideTickUtc).TotalSeconds, 0, 1.0);
         _lastSlideTickUtc = now;
 
-        if (ActiveProgramSource == ShowProgramSourceKind.Slide
-            && IsSlidePlaying
-            && !IsSlidePaused
-            && SlideSettings.AutoAdvance
-            && _slideDurationSecondsForCurrent > 0)
+        if (ActiveProgramSource == ShowProgramSourceKind.Slide && IsSlidePlaying && !IsSlidePaused)
         {
-            SlideCountdownRemainingSeconds = Math.Max(0, SlideCountdownRemainingSeconds - dt);
-            UpdateActiveProgramTransportDisplay();
-            if (SlideCountdownRemainingSeconds <= 0.01)
+            if (_isCurrentSlideVideo)
             {
-                SlideCountdownRemainingSeconds = _slideDurationSecondsForCurrent;
-                _ = NextSlideAsync();
+                var pos = Math.Max(0, _videoPlayer.GetPosition());
+                var dur = Math.Max(_slideDurationSecondsForCurrent, _videoPlayer.GetDuration());
+                _slideDurationSecondsForCurrent = dur > 0 ? dur : 1;
+                SlideCountdownRemainingSeconds = Math.Max(0, _slideDurationSecondsForCurrent - pos);
+                UpdateActiveProgramTransportDisplay();
+            }
+            else if (SlideSettings.AutoAdvance && _slideDurationSecondsForCurrent > 0)
+            {
+                SlideCountdownRemainingSeconds = Math.Max(0, SlideCountdownRemainingSeconds - dt);
+                UpdateActiveProgramTransportDisplay();
+                if (SlideCountdownRemainingSeconds <= 0.01)
+                {
+                    SlideCountdownRemainingSeconds = _slideDurationSecondsForCurrent;
+                    _ = NextSlideAsync();
+                }
             }
         }
     }
@@ -1215,27 +1520,50 @@ public sealed partial class MainViewModel
     {
         void Handle()
         {
-            var cue = ActiveVideoCue;
-            if (cue is null || cue.Id != ownerId) return;
-            if (cue.Loop) return;
+            if (ownerId == _slideProgramOwnerId && ActiveProgramSource == ShowProgramSourceKind.Slide && _isCurrentSlideVideo)
+            {
+                if (!IsSlidePaused)
+                    _ = NextSlideAsync();
+                return;
+            }
 
-            cue.ResetPlaybackState();
-            if (cue.ReturnToKaraokeOnEnd)
-            {
-                _ = ReturnToKaraokeAsync(useFade: true);
-            }
-            else
-            {
-                StatusMessage = $"Video đã phát hết · {cue.Name} (giữ khung hình cuối trên PROGRAM)";
-                UpdateActiveProgramTransportDisplay();
-            }
+            var cue = ActiveVideoCue;
+            if (cue is null || cue.Id != ownerId || cue.Loop) return;
+            HandleVideoCueFinished(cue);
         }
 
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.CheckAccess())
+        if (dispatcher is not null && !dispatcher.HasShutdownStarted && dispatcher.Thread.IsAlive && !dispatcher.CheckAccess())
             dispatcher.BeginInvoke(Handle);
         else
             Handle();
+    }
+
+    private void HandleVideoCueFinished(ShowStageCueItem cue)
+    {
+        cue.ResetPlaybackState();
+        if (VideoCueAutoNext)
+        {
+            var videos = ShowStageCues.Where(c => c.Kind == ShowCueKind.Video).ToList();
+            var idx = videos.IndexOf(cue);
+            if (idx >= 0 && idx + 1 < videos.Count)
+            {
+                _ = PlayShowCueAsync(videos[idx + 1], useFade: true);
+                return;
+            }
+        }
+
+        if (cue.ReturnToKaraokeOnEnd)
+        {
+            _ = ReturnToKaraokeAsync(useFade: true);
+        }
+        else
+        {
+            _videoPlayer.Pause();
+            StatusMessage = $"Video đã phát hết · {cue.Name} (giữ khung hình cuối trên PROGRAM)";
+            UpdateActiveProgramTransportDisplay();
+            OnPropertyChanged(nameof(HeaderNowPlayingVisualState));
+        }
     }
 
     private void OnShowAudioChannelEnded(object? sender, int handle)
@@ -1253,7 +1581,7 @@ public sealed partial class MainViewModel
         }
 
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.CheckAccess())
+        if (dispatcher is not null && !dispatcher.HasShutdownStarted && dispatcher.Thread.IsAlive && !dispatcher.CheckAccess())
             dispatcher.BeginInvoke(Handle);
         else
             Handle();
@@ -1271,9 +1599,7 @@ public sealed partial class MainViewModel
                 ProgramMediaPositionSeconds = vPos;
                 ProgramMediaElapsedDisplay = ShowStageCueItem.FormatCompactTime(vPos);
                 ProgramMediaDurationDisplay = vDur > 0 ? ShowStageCueItem.FormatCompactTime(vDur) : "--:--";
-                ProgramCountdownBadgeText = vDur > 0
-                    ? $"🎬 VIDEO · -{ShowStageCueItem.FormatCompactTime(Math.Max(0, vDur - vPos))}"
-                    : "🎬 VIDEO";
+                ProgramCountdownBadgeText = $"VIDEO · {v.RemainingDisplay}";
                 break;
 
             case ShowProgramSourceKind.Slide when ActiveSlideItem is { } s:
@@ -1284,9 +1610,10 @@ public sealed partial class MainViewModel
                 ProgramMediaPositionSeconds = elapsedSlide;
                 ProgramMediaElapsedDisplay = ShowStageCueItem.FormatCompactTime(elapsedSlide);
                 ProgramMediaDurationDisplay = ShowStageCueItem.FormatCompactTime(totalSlide);
-                ProgramCountdownBadgeText = SlideSettings.AutoAdvance && !IsSlidePaused
-                    ? $"🖼 SLIDE {CurrentSlideIndex + 1}/{SlideItems.Count} · -{Math.Max(0, (int)Math.Ceiling(SlideCountdownRemainingSeconds))}s"
-                    : $"🖼 SLIDE {CurrentSlideIndex + 1}/{SlideItems.Count}";
+                var slidePrefix = _isCurrentSlideVideo ? "VIDEO SLIDE" : "SLIDE";
+                ProgramCountdownBadgeText = _isCurrentSlideVideo || (SlideSettings.AutoAdvance && !IsSlidePaused)
+                    ? $"{slidePrefix} {CurrentSlideIndex + 1}/{SlideItems.Count} · -{Math.Max(0, (int)Math.Ceiling(SlideCountdownRemainingSeconds))}s"
+                    : $"{slidePrefix} {CurrentSlideIndex + 1}/{SlideItems.Count}";
                 break;
 
             default:
@@ -1294,6 +1621,8 @@ public sealed partial class MainViewModel
                 ProgramCountdownBadgeText = string.Empty;
                 break;
         }
+        OnPropertyChanged(nameof(HeaderNowPlayingText));
+        OnPropertyChanged(nameof(HeaderNowPlayingVisualState));
     }
 
     // ─── .7zyx Sync ───────────────────────────────────────────────
@@ -1303,6 +1632,7 @@ public sealed partial class MainViewModel
         _project.Current.ShowStageCues = ShowStageCues
             .Select(c => c.Clone())
             .ToList();
+        _project.Current.VideoCueAutoNext = VideoCueAutoNext;
         _project.Current.SlideItems = SlideItems
             .Select(s => s.Clone())
             .ToList();
@@ -1312,7 +1642,7 @@ public sealed partial class MainViewModel
     private void LoadShowDeckFromProject(ProjectModel project)
     {
         StopAllShowAudioCuesImmediate();
-        StopSlideshowInternal(clearActiveSource: true);
+        StopSlideshowInternal(clearActiveSource: true, fadeLinkedAudioOut: false);
         ActiveVideoCue = null;
 
         foreach (var oldCue in ShowStageCues)
@@ -1331,6 +1661,8 @@ public sealed partial class MainViewModel
         }
         RenumberShowCues();
         RebuildFilteredShowCues();
+
+        VideoCueAutoNext = project.VideoCueAutoNext;
 
         SlideItems.Clear();
         if (project.SlideItems is not null)
@@ -1351,11 +1683,18 @@ public sealed partial class MainViewModel
         SlideSettings.PropertyChanged += OnSlideSettingsPropertyChanged;
         _videoPlayer.SetImageStretchMode(SlideSettings.StretchFill ? Stretch.UniformToFill : Stretch.Uniform);
 
+        RefreshLinkedAudioCueOptions();
+        SyncShowCueHotkeys();
+
         OnPropertyChanged(nameof(HasShowStageCues));
         OnPropertyChanged(nameof(ShowStageCueCountText));
         OnPropertyChanged(nameof(HasSlideItems));
         OnPropertyChanged(nameof(SlideCountText));
         OnPropertyChanged(nameof(SlideStatusSummaryText));
+        OnPropertyChanged(nameof(HeaderWorkspaceBadgeText));
+        OnPropertyChanged(nameof(HeaderWorkspaceBadgeState));
+        OnPropertyChanged(nameof(HeaderNowPlayingText));
+        OnPropertyChanged(nameof(HeaderNowPlayingVisualState));
 
         _ = PopulateMissingShowCueDurationsAsync();
     }

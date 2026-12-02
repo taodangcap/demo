@@ -35,7 +35,7 @@ public interface IVideoPlayerService
     Screen? TargetScreen { get; }
 
     Task<bool> PrepareAsync(string filePath);
-    Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false);
+    Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false, double startSeconds = 0);
     void Pause();
     void Resume();
     bool Restart(Guid ownerId);
@@ -52,6 +52,7 @@ public interface IVideoPlayerService
     void SetMuted(bool enabled);
     void SetLoop(bool enabled);
     void SetImageStretchMode(System.Windows.Media.Stretch stretch);
+    void SetSlideCaption(string? caption);
     void ShowKaraokeProgram(bool autoResumeMedia = false);
     void SetTargetScreen(Screen? screen, bool forceFullscreen = false);
     List<Screen> GetAvailableScreens();
@@ -616,7 +617,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
         });
     }
 
-    public async Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false)
+    public async Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false, double startSeconds = 0)
     {
         return await RunOnUiAsync(async () =>
         {
@@ -632,7 +633,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
             var playOperationId = ++_playOperationId;
             var testPatternVersion = _testPatternVersion;
             var safeSceneVersion = _safeSceneVersion;
-            var started = await _videoWindow!.PlayAsync(filePath, GetEffectiveVolume(), loop);
+            var started = await _videoWindow!.PlayAsync(filePath, GetEffectiveVolume(), loop, startSeconds);
             if (!started || _isFrozen || playOperationId != _playOperationId)
             {
                 if (playOperationId == _playOperationId)
@@ -764,6 +765,9 @@ public sealed class VideoPlayerService : IVideoPlayerService
         _imageStretchMode = stretch;
         RunOnUi(() => _videoWindow?.SetImageStretchMode(stretch));
     }
+
+    public void SetSlideCaption(string? caption)
+        => RunOnUi(() => _videoWindow?.SetSlideCaption(caption));
 
     public void ShowKaraokeProgram(bool autoResumeMedia = false)
     {

@@ -53,9 +53,13 @@ public sealed partial class MainViewModel
     /// <summary>Player master đã báo ready qua bridge.</summary>
     [ObservableProperty] private bool _karaokeMasterReady;
     /// <summary>Bài đang phát (từ bridge).</summary>
-    [ObservableProperty] private string _karaokeNowTitle = "—";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingText))]
+    private string _karaokeNowTitle = "—";
     /// <summary>Visual playback state for the top header pill ("Playing", "Paused", "Idle").</summary>
-    [ObservableProperty] private string _karaokePlaybackVisualState = "Idle";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HeaderNowPlayingVisualState))]
+    private string _karaokePlaybackVisualState = "Idle";
     /// <summary>Dòng status cố định trên panel karaoke.</summary>
     [ObservableProperty] private string _karaokeStatusText = "Karaoke OFF · chỉ operator";
     /// <summary>Nhãn nút ON/OFF chính.</summary>

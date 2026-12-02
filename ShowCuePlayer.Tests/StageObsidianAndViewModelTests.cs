@@ -48,18 +48,22 @@ public sealed class StageObsidianAndViewModelTests
         public bool IsPreviewOnlyOutput { get; private set; }
         public VideoWindow? OutputWindow => null;
 
-        public event EventHandler<Guid>? MediaEnded { add { } remove { } }
+        public event EventHandler<Guid>? MediaEnded;
+        public void RaiseMediaEnded(Guid ownerId) => MediaEnded?.Invoke(this, ownerId);
         public event EventHandler? WindowCreated { add { } remove { } }
         public event EventHandler? OutputStateChanged;
 
         public Task<bool> PrepareAsync(string filePath) => Task.FromResult(true);
         public System.Windows.Media.Stretch LastImageStretchMode { get; private set; } = System.Windows.Media.Stretch.Uniform;
         public string? LastPlayedPath { get; private set; }
-        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false)
+        public string? LastSlideCaption { get; private set; }
+        public double LastStartSeconds { get; private set; }
+        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false, double startSeconds = 0)
         {
             IsOutputArmed = true;
             ActiveOwnerId = ownerId;
             LastPlayedPath = filePath;
+            LastStartSeconds = startSeconds;
             IsPlaying = true;
             OutputStateChanged?.Invoke(this, EventArgs.Empty);
             return Task.FromResult(true);
@@ -77,6 +81,7 @@ public sealed class StageObsidianAndViewModelTests
         public void SetMuted(bool enabled) => IsMuted = enabled;
         public void SetLoop(bool enabled) { }
         public void SetImageStretchMode(System.Windows.Media.Stretch stretch) => LastImageStretchMode = stretch;
+        public void SetSlideCaption(string? caption) => LastSlideCaption = caption;
         public void ShowKaraokeProgram(bool autoResumeMedia = false) { IsPlaying = false; ActiveOwnerId = null; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
         public List<Screen> GetAvailableScreens() => new(Screen.AllScreens);
         public void ApplyLedProfile(LedOutputProfile profile) => ActiveLedProfile = profile;
@@ -523,10 +528,14 @@ public sealed class StageObsidianAndViewModelTests
         Directory.CreateDirectory(webRoot);
         File.WriteAllText(Path.Combine(webRoot, "index.html"), "<html>ok</html>");
         var videoFile = Path.Combine(tempDir, "sponsor_intro.mp4");
+        var videoFile2 = Path.Combine(tempDir, "second_clip.mp4");
         var audioFile = Path.Combine(tempDir, "gala_jingle.wav");
         File.WriteAllBytes(videoFile, new byte[] { 0x00, 0x00, 0x00, 0x18 });
+        File.WriteAllBytes(videoFile2, new byte[] { 0x00, 0x00, 0x00, 0x18 });
         File.WriteAllBytes(audioFile, new byte[] { 0x52, 0x49, 0x46, 0x46 });
         var slide1 = CreateTinyPngFile(Path.Combine(tempDir, "slide_01.png"));
+        var slideVideo = Path.Combine(tempDir, "slide_motion.mp4");
+        File.WriteAllBytes(slideVideo, new byte[] { 0x00, 0x00, 0x00, 0x18 });
         var slide2 = CreateTinyPngFile(Path.Combine(tempDir, "slide_02.png"));
         var projectPath = Path.Combine(tempDir, "event-show.7zyx");
 
@@ -573,57 +582,107 @@ public sealed class StageObsidianAndViewModelTests
                 vm1 = new MainViewModel(p1, audio1, imp1, proj1, search1, settingsSvc1, hk1, vp1, pre1, cross1, server1);
                 vm1.InitializationTask.GetAwaiter().GetResult();
 
-                // 1. Add Video + Audio Show Cues and verify filtering + live remaining display
-                var addedCues = vm1.AddShowCuesFromPathsAsync(new[] { videoFile, audioFile }).GetAwaiter().GetResult();
-                Assert.AreEqual(2, addedCues);
-                Assert.AreEqual(2, vm1.ShowStageCues.Count);
+                // 1. Add Video + Audio Show Cues, verify trim math, metadata, conflict check & filtering
+                var addedCues = vm1.AddShowCuesFromPathsAsync(new[] { videoFile, videoFile2, audioFile }).GetAwaiter().GetResult();
+                Assert.AreEqual(3, addedCues);
+                Assert.AreEqual(3, vm1.ShowStageCues.Count);
                 Assert.AreEqual(ShowCueKind.Video, vm1.ShowStageCues[0].Kind);
-                Assert.AreEqual(ShowCueKind.Audio, vm1.ShowStageCues[1].Kind);
+                Assert.AreEqual(ShowCueKind.Video, vm1.ShowStageCues[1].Kind);
+                Assert.AreEqual(ShowCueKind.Audio, vm1.ShowStageCues[2].Kind);
 
-                vm1.ShowStageCues[0].UpdatePlaybackProgress(15.0, 90.0);
-                vm1.ShowStageCues[0].IsPlaying = true;
-                Assert.AreEqual("-1:15", vm1.ShowStageCues[0].RemainingDisplay);
-                vm1.ShowStageCues[0].ResetPlaybackState();
+                var videoCue1 = vm1.ShowStageCues[0];
+                var videoCue2 = vm1.ShowStageCues[1];
+                var audioCue = vm1.ShowStageCues[2];
+
+                videoCue1.StartSeconds = 12.5;
+                videoCue1.EndSeconds = 42.5;
+                videoCue1.Category = "INTRO";
+                videoCue1.AccentColorHex = "#3B82F6";
+                videoCue1.Notes = "MC goi dau re";
+                videoCue1.HotkeyText = "Ctrl+Shift+9";
+                vm1.NotifyShowCueEdited(videoCue1);
+
+                Assert.IsTrue(videoCue1.HasTrimRange);
+                Assert.IsTrue(videoCue1.HasHotkey);
+                Assert.AreEqual("INTRO", videoCue1.CategoryDisplay);
+                Assert.IsNull(vm1.GetShowCueHotkeyConflict(videoCue1, "Ctrl+Shift+9"));
+                Assert.IsNotNull(vm1.GetShowCueHotkeyConflict(videoCue2, "Ctrl+Shift+9"));
+                Assert.IsNotNull(vm1.GetShowCueHotkeyConflict(videoCue2, "F9"));
+
+                videoCue1.UpdatePlaybackProgress(22.5, 90.0);
+                videoCue1.IsPlaying = true;
+                Assert.AreEqual("-0:20", videoCue1.RemainingDisplay);
+                videoCue1.ResetPlaybackState();
 
                 vm1.SetShowCueFilterCommand.Execute("AUDIO");
                 Assert.AreEqual(1, vm1.FilteredShowCues.Count);
                 Assert.AreEqual(ShowCueKind.Audio, vm1.FilteredShowCues[0].Kind);
                 vm1.SetShowCueFilterCommand.Execute("ALL");
-                Assert.AreEqual(2, vm1.FilteredShowCues.Count);
+                Assert.AreEqual(3, vm1.FilteredShowCues.Count);
 
-                // 2. Play local Video Cue onto PROGRAM and return cleanly to Karaoke
-                Assert.IsTrue(vm1.PlayShowCueAsync(vm1.ShowStageCues[0], useFade: true).GetAwaiter().GetResult());
+                // 2. Play local trimmed Video Cue onto PROGRAM with Sequential Video Auto-Next
+                vm1.VideoCueAutoNext = true;
+                Assert.AreEqual("KARAOKE", vm1.HeaderWorkspaceBadgeText);
+                Assert.IsTrue(vm1.PlayShowCueAsync(videoCue1, useFade: true).GetAwaiter().GetResult());
                 Assert.AreEqual(ShowProgramSourceKind.LocalVideo, vm1.ActiveProgramSource);
                 Assert.AreEqual(videoFile, vp1.LastPlayedPath);
+                Assert.AreEqual(12.5, vp1.LastStartSeconds, 0.01);
+                Assert.AreEqual("VIDEO · SHOW", vm1.HeaderWorkspaceBadgeText);
+                StringAssert.Contains(vm1.HeaderNowPlayingText, videoCue1.Name);
                 StringAssert.Contains(vm1.ProgramTallyText, "VIDEO · ");
 
-                // 3. Add Slide images, start Slideshow, verify Stretch mode, Next/Prev/Pause & ReturnToKaraoke
-                Assert.AreEqual(2, vm1.AddSlideImagesFromPaths(new[] { slide1, slide2 }));
+                vp1.RaiseMediaEnded(videoCue1.Id);
+                Assert.AreEqual(videoFile2, vp1.LastPlayedPath);
+
+                // 3. Add mixed Photo + Video Slides, Caption, DurationOverride & Linked Background Audio Cue
+                Assert.AreEqual(3, vm1.AddSlideImagesFromPaths(new[] { slide1, slideVideo, slide2 }));
+                Assert.IsFalse(vm1.SlideItems[0].IsVideoSlide);
+                Assert.IsTrue(vm1.SlideItems[1].IsVideoSlide);
+                Assert.IsFalse(vm1.SlideItems[2].IsVideoSlide);
+
+                vm1.SlideItems[0].Caption = "Chào mừng Gala Dinner 2026";
+                vm1.SlideItems[0].DurationOverrideSeconds = 12;
+                vm1.NotifySlideItemEdited(vm1.SlideItems[0]);
+
+                vm1.SelectedLinkedAudioCue = audioCue;
+                Assert.AreEqual(audioCue.Id, vm1.SlideSettings.LinkedAudioCueId);
+
                 vm1.SlideSettings.IntervalSeconds = 8;
                 vm1.SlideSettings.StretchFill = true;
+                vm1.SlideSettings.AutoAdvance = true;
                 Assert.AreEqual(System.Windows.Media.Stretch.UniformToFill, vp1.LastImageStretchMode);
 
                 vm1.StartSlideshowCommand.ExecuteAsync(null).GetAwaiter().GetResult();
                 Assert.AreEqual(ShowProgramSourceKind.Slide, vm1.ActiveProgramSource);
+                Assert.AreEqual("SLIDE SHOW", vm1.HeaderWorkspaceBadgeText);
+                StringAssert.Contains(vm1.HeaderNowPlayingText, "Slide 1/3");
                 Assert.IsTrue(vm1.IsSlidePlaying);
                 Assert.AreEqual(0, vm1.CurrentSlideIndex);
                 Assert.IsTrue(vm1.SlideItems[0].IsActive);
                 Assert.IsFalse(vm1.SlideItems[1].IsActive);
                 Assert.AreEqual(slide1, vp1.LastPlayedPath);
+                Assert.AreEqual("Chào mừng Gala Dinner 2026", vp1.LastSlideCaption);
 
                 vm1.NextSlideCommand.ExecuteAsync(null).GetAwaiter().GetResult();
                 Assert.AreEqual(1, vm1.CurrentSlideIndex);
                 Assert.IsTrue(vm1.SlideItems[1].IsActive);
+                Assert.AreEqual(slideVideo, vp1.LastPlayedPath);
+                Assert.IsNull(vp1.LastSlideCaption);
+
+                // Mixed Video Slide finishes -> auto-advances to Slide #3
+                vp1.RaiseMediaEnded(vp1.ActiveOwnerId!.Value);
+                Assert.AreEqual(2, vm1.CurrentSlideIndex);
                 Assert.AreEqual(slide2, vp1.LastPlayedPath);
 
                 vm1.PrevSlideCommand.ExecuteAsync(null).GetAwaiter().GetResult();
-                Assert.AreEqual(0, vm1.CurrentSlideIndex);
+                Assert.AreEqual(1, vm1.CurrentSlideIndex);
 
                 vm1.ReturnToKaraokeAsync(useFade: false).GetAwaiter().GetResult();
                 Assert.AreEqual(ShowProgramSourceKind.Karaoke, vm1.ActiveProgramSource);
+                Assert.AreEqual("KARAOKE", vm1.HeaderWorkspaceBadgeText);
                 Assert.IsFalse(vm1.IsSlidePlaying);
 
-                // 4. .7zyx round-trip preserves Show Cues + Slides + SlideSettings
+                // 4. .7zyx round-trip preserves VideoCueAutoNext + Show Cues (Trim/Category/Color/Hotkey/Notes) + Mixed Slides
                 vm1.FlushAutoSaveBlocking();
                 vm1.Dispose();
                 vm1 = null;
@@ -653,8 +712,19 @@ public sealed class StageObsidianAndViewModelTests
                 vm2 = new MainViewModel(p2, audio2, imp2, proj2, search2, settingsSvc2, hk2, vp2, pre2, cross2, server2);
                 vm2.InitializationTask.GetAwaiter().GetResult();
 
-                Assert.AreEqual(2, vm2.ShowStageCues.Count);
-                Assert.AreEqual(2, vm2.SlideItems.Count);
+                Assert.IsTrue(vm2.VideoCueAutoNext);
+                Assert.AreEqual(3, vm2.ShowStageCues.Count);
+                Assert.AreEqual(12.5, vm2.ShowStageCues[0].StartSeconds, 0.01);
+                Assert.AreEqual(42.5, vm2.ShowStageCues[0].EndSeconds, 0.01);
+                Assert.AreEqual("INTRO", vm2.ShowStageCues[0].Category);
+                Assert.AreEqual("#3B82F6", vm2.ShowStageCues[0].AccentColorHex);
+                Assert.AreEqual("MC goi dau re", vm2.ShowStageCues[0].Notes);
+                Assert.AreEqual("Ctrl+Shift+9", vm2.ShowStageCues[0].HotkeyText);
+                Assert.AreEqual(3, vm2.SlideItems.Count);
+                Assert.IsTrue(vm2.SlideItems[1].IsVideoSlide);
+                Assert.AreEqual("Chào mừng Gala Dinner 2026", vm2.SlideItems[0].Caption);
+                Assert.AreEqual(12.0, vm2.SlideItems[0].DurationOverrideSeconds, 0.01);
+                Assert.AreEqual(audioCue.Id, vm2.SlideSettings.LinkedAudioCueId);
                 Assert.AreEqual(8.0, vm2.SlideSettings.IntervalSeconds, 0.01);
                 Assert.IsTrue(vm2.SlideSettings.StretchFill);
             }

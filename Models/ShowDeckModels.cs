@@ -1,4 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
+using ShowCuePlayer.Services;
 using System.IO;
 using System.Text.Json.Serialization;
 using System.Windows.Media;
@@ -22,7 +23,7 @@ public enum ShowCueKind
 
 /// <summary>
 /// A single Video or Audio Show Cue item (Intro, Sponsor Clip, Jingle, Voice-off, Event BGM)
-/// persisted inside .7zyx project files with live countdown/progress state.
+/// persisted inside .7zyx project files with live countdown/progress, optional trim range, and hotkey state.
 /// </summary>
 public sealed partial class ShowStageCueItem : ObservableObject
 {
@@ -32,6 +33,7 @@ public sealed partial class ShowStageCueItem : ObservableObject
     private string _name = "Cue mới";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CategoryDisplay))]
     private string _category = "VIDEO";
 
     public ShowCueKind Kind { get; set; } = ShowCueKind.Video;
@@ -56,6 +58,26 @@ public sealed partial class ShowStageCueItem : ObservableObject
     private bool _returnToKaraokeOnEnd = true;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrimRange))]
+    [NotifyPropertyChangedFor(nameof(TrimDisplay))]
+    [NotifyPropertyChangedFor(nameof(RemainingDisplay))]
+    private double _startSeconds;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTrimRange))]
+    [NotifyPropertyChangedFor(nameof(TrimDisplay))]
+    [NotifyPropertyChangedFor(nameof(RemainingDisplay))]
+    private double _endSeconds;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasAccentColor))]
+    private string _accentColorHex = string.Empty;
+
+    [ObservableProperty]
+    private string _notes = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasHotkey))]
     private string _hotkeyText = string.Empty;
 
     public int SortOrder { get; set; }
@@ -100,30 +122,79 @@ public sealed partial class ShowStageCueItem : ObservableObject
     public bool IsAudioCue => Kind == ShowCueKind.Audio;
 
     [JsonIgnore]
-    public string KindLabel => Kind == ShowCueKind.Video ? "🎬 VIDEO" : "🔊 AUDIO";
+    public string KindLabel => Kind == ShowCueKind.Video ? "VIDEO" : "AUDIO";
+
+    [JsonIgnore]
+    public string CategoryDisplay => string.IsNullOrWhiteSpace(Category)
+        ? KindLabel
+        : Category.Trim().ToUpperInvariant();
+
+    [JsonIgnore]
+    public bool HasAccentColor => !string.IsNullOrWhiteSpace(AccentColorHex);
+
+    [JsonIgnore]
+    public bool HasHotkey => !string.IsNullOrWhiteSpace(HotkeyText);
+
+    [JsonIgnore]
+    public bool HasTrimRange => StartSeconds > 0.05 || (EndSeconds > StartSeconds + 0.05);
+
+    [JsonIgnore]
+    public string TrimDisplay
+    {
+        get
+        {
+            if (!HasTrimRange) return string.Empty;
+            var startStr = FormatCompactTime(Math.Max(0, StartSeconds));
+            var endStr = EndSeconds > StartSeconds + 0.05 ? FormatCompactTime(EndSeconds) : "Hết";
+            return $"{startStr} → {endStr}";
+        }
+    }
 
     [JsonIgnore]
     public string StateBadgeText => IsPlaying
-        ? "▶ LIVE"
+        ? "LIVE"
         : IsPaused
-            ? "⏸ PAUSE"
-            : "● READY";
+            ? "PAUSE"
+            : "READY";
+
+    [JsonIgnore]
+    public double EffectiveEndSeconds
+    {
+        get
+        {
+            if (EndSeconds > StartSeconds + 0.05)
+                return DurationSeconds > 0 ? Math.Min(EndSeconds, DurationSeconds) : EndSeconds;
+            return DurationSeconds;
+        }
+    }
+
+    [JsonIgnore]
+    public double EffectiveSegmentDurationSeconds
+    {
+        get
+        {
+            var end = EffectiveEndSeconds;
+            if (end <= 0) return DurationSeconds;
+            return Math.Max(0, end - Math.Max(0, StartSeconds));
+        }
+    }
 
     [JsonIgnore]
     public string RemainingDisplay
     {
         get
         {
-            if (DurationSeconds <= 0 || !double.IsFinite(DurationSeconds))
+            var end = EffectiveEndSeconds;
+            if (end <= 0 || !double.IsFinite(end))
                 return "--:--";
 
             if (IsPlaying || IsPaused)
             {
-                var remaining = Math.Max(0, DurationSeconds - Math.Clamp(PositionSeconds, 0, DurationSeconds));
+                var remaining = Math.Max(0, end - Math.Clamp(PositionSeconds, 0, end));
                 return $"-{FormatCompactTime(remaining)}";
             }
 
-            return FormatCompactTime(DurationSeconds);
+            return FormatCompactTime(Math.Max(0, EffectiveSegmentDurationSeconds));
         }
     }
 
@@ -132,30 +203,42 @@ public sealed partial class ShowStageCueItem : ObservableObject
     {
         get
         {
-            if (DurationSeconds <= 0 || !double.IsFinite(DurationSeconds))
+            var end = EffectiveEndSeconds;
+            if (end <= 0 || !double.IsFinite(end))
                 return "--:--";
 
             if (IsPlaying || IsPaused)
             {
-                var pos = Math.Clamp(double.IsFinite(PositionSeconds) ? PositionSeconds : 0, 0, DurationSeconds);
-                var rem = Math.Max(0, DurationSeconds - pos);
-                return $"{FormatCompactTime(pos)} / {FormatCompactTime(DurationSeconds)} · -{FormatCompactTime(rem)}";
+                var pos = Math.Clamp(double.IsFinite(PositionSeconds) ? PositionSeconds : 0, 0, end);
+                var rem = Math.Max(0, end - pos);
+                return $"{FormatCompactTime(pos)} / {FormatCompactTime(end)} · -{FormatCompactTime(rem)}";
             }
 
-            return FormatCompactTime(DurationSeconds);
+            return FormatCompactTime(Math.Max(0, EffectiveSegmentDurationSeconds));
         }
     }
 
     public void UpdatePlaybackProgress(double positionSeconds, double durationSeconds)
     {
         var safeDuration = double.IsFinite(durationSeconds) && durationSeconds > 0 ? durationSeconds : 0.0;
-        var safePosition = safeDuration > 0 && double.IsFinite(positionSeconds) && positionSeconds > 0
-            ? Math.Clamp(positionSeconds, 0.0, safeDuration)
+        DurationSeconds = safeDuration;
+
+        var start = Math.Max(0.0, StartSeconds);
+        var effectiveEnd = EffectiveEndSeconds;
+        if (effectiveEnd <= 0)
+        {
+            PositionSeconds = 0;
+            PlaybackProgress = 0;
+            return;
+        }
+
+        var safePosition = double.IsFinite(positionSeconds) && positionSeconds > 0
+            ? Math.Clamp(positionSeconds, 0.0, effectiveEnd)
             : 0.0;
 
-        DurationSeconds = safeDuration;
+        var window = Math.Max(0.1, effectiveEnd - start);
         PositionSeconds = safePosition;
-        PlaybackProgress = safeDuration > 0 ? Math.Clamp(safePosition / safeDuration, 0.0, 1.0) : 0.0;
+        PlaybackProgress = Math.Clamp((safePosition - start) / window, 0.0, 1.0);
     }
 
     public void ResetPlaybackState()
@@ -180,6 +263,10 @@ public sealed partial class ShowStageCueItem : ObservableObject
             FadeInSeconds = Math.Clamp(FadeInSeconds, 0, 5),
             FadeOutSeconds = Math.Clamp(FadeOutSeconds, 0, 5),
             ReturnToKaraokeOnEnd = ReturnToKaraokeOnEnd,
+            StartSeconds = Math.Max(0, StartSeconds),
+            EndSeconds = Math.Max(0, EndSeconds),
+            AccentColorHex = AccentColorHex,
+            Notes = Notes,
             HotkeyText = HotkeyText,
             SortOrder = SortOrder,
             DurationSeconds = DurationSeconds
@@ -199,8 +286,16 @@ public sealed partial class ShowStageCueItem : ObservableObject
         Volume = double.IsFinite(Volume) ? Math.Clamp(Volume, 0, 1) : 1.0;
         FadeInSeconds = double.IsFinite(FadeInSeconds) ? Math.Clamp(FadeInSeconds, 0, 5) : 0.35;
         FadeOutSeconds = double.IsFinite(FadeOutSeconds) ? Math.Clamp(FadeOutSeconds, 0, 5) : 0.4;
+        StartSeconds = double.IsFinite(StartSeconds) && StartSeconds > 0 ? StartSeconds : 0;
+        EndSeconds = double.IsFinite(EndSeconds) && EndSeconds > StartSeconds + 0.05 ? EndSeconds : 0;
+        AccentColorHex = AccentColorHex?.Trim() ?? string.Empty;
+        Notes = Notes?.Trim() ?? string.Empty;
         HotkeyText = HotkeyText?.Trim() ?? string.Empty;
         OnPropertyChanged(nameof(FileExists));
+        OnPropertyChanged(nameof(CategoryDisplay));
+        OnPropertyChanged(nameof(HasTrimRange));
+        OnPropertyChanged(nameof(TrimDisplay));
+        OnPropertyChanged(nameof(HasHotkey));
     }
 
     public static string FormatCompactTime(double seconds)
@@ -215,7 +310,7 @@ public sealed partial class ShowStageCueItem : ObservableObject
     }
 }
 
-/// <summary>A single image slide inside the Program Slideshow Deck.</summary>
+/// <summary>A single image or short video slide inside the Program Slideshow Deck.</summary>
 public sealed partial class ShowSlideItem : ObservableObject
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -225,13 +320,17 @@ public sealed partial class ShowSlideItem : ObservableObject
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FileExists))]
+    [NotifyPropertyChangedFor(nameof(IsVideoSlide))]
     private string _filePath = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCaption))]
     private string _caption = string.Empty;
 
-    /// <summary>Optional custom duration (seconds). 0 uses deck IntervalSeconds.</summary>
+    /// <summary>Optional custom duration (seconds) for image slides. 0 uses deck IntervalSeconds.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasDurationOverride))]
+    [NotifyPropertyChangedFor(nameof(OverrideBadgeText))]
     private double _durationOverrideSeconds;
 
     public int SortOrder { get; set; }
@@ -250,6 +349,18 @@ public sealed partial class ShowSlideItem : ObservableObject
 
     [JsonIgnore]
     public bool FileExists => !string.IsNullOrWhiteSpace(FilePath) && File.Exists(FilePath);
+
+    [JsonIgnore]
+    public bool IsVideoSlide => !string.IsNullOrWhiteSpace(FilePath) && MetadataService.IsVideoOnlyFormat(FilePath);
+
+    [JsonIgnore]
+    public bool HasCaption => !string.IsNullOrWhiteSpace(Caption);
+
+    [JsonIgnore]
+    public bool HasDurationOverride => !IsVideoSlide && DurationOverrideSeconds > 0;
+
+    [JsonIgnore]
+    public string OverrideBadgeText => HasDurationOverride ? $"{DurationOverrideSeconds:0.#}s" : string.Empty;
 
     public ShowSlideItem Clone()
     {
@@ -271,11 +382,15 @@ public sealed partial class ShowSlideItem : ObservableObject
         Title = string.IsNullOrWhiteSpace(Title)
             ? (string.IsNullOrWhiteSpace(FilePath) ? "Slide" : Path.GetFileNameWithoutExtension(FilePath))
             : Title.Trim();
-        Caption ??= string.Empty;
+        Caption = Caption?.Trim() ?? string.Empty;
         DurationOverrideSeconds = double.IsFinite(DurationOverrideSeconds)
             ? Math.Clamp(DurationOverrideSeconds, 0, 3600)
             : 0;
         OnPropertyChanged(nameof(FileExists));
+        OnPropertyChanged(nameof(IsVideoSlide));
+        OnPropertyChanged(nameof(HasCaption));
+        OnPropertyChanged(nameof(HasDurationOverride));
+        OnPropertyChanged(nameof(OverrideBadgeText));
     }
 }
 
@@ -300,11 +415,23 @@ public sealed partial class ShowSlideDeckSettings : ObservableObject
     [ObservableProperty]
     private bool _returnToKaraokeOnEnd;
 
+    [ObservableProperty]
+    private Guid? _linkedAudioCueId;
+
+    [ObservableProperty]
+    private double _videoSlideVolume = 1.0;
+
+    [ObservableProperty]
+    private bool _showCaptionsOnProgram = true;
+
     public void Normalize()
     {
         IntervalSeconds = double.IsFinite(IntervalSeconds)
             ? Math.Clamp(IntervalSeconds, 1.0, 300.0)
             : 5.0;
+        VideoSlideVolume = double.IsFinite(VideoSlideVolume)
+            ? Math.Clamp(VideoSlideVolume, 0.0, 1.0)
+            : 1.0;
     }
 
     public ShowSlideDeckSettings Clone()
@@ -317,7 +444,10 @@ public sealed partial class ShowSlideDeckSettings : ObservableObject
             Loop = Loop,
             Shuffle = Shuffle,
             StretchFill = StretchFill,
-            ReturnToKaraokeOnEnd = ReturnToKaraokeOnEnd
+            ReturnToKaraokeOnEnd = ReturnToKaraokeOnEnd,
+            LinkedAudioCueId = LinkedAudioCueId,
+            VideoSlideVolume = VideoSlideVolume,
+            ShowCaptionsOnProgram = ShowCaptionsOnProgram
         };
     }
 }

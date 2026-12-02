@@ -681,6 +681,30 @@ public sealed class RuntimeIntegrationTests
                 var showDeckView = new ShowCuePlayer.Views.ShowMediaDeckView();
                 Assert.IsNotNull(showDeckView);
 
+                var cueEditWin = new ShowCuePlayer.Views.ShowDeckEditWindow(
+                    new ShowCuePlayer.Models.ShowStageCueItem
+                    {
+                        Name = "Test Video Cue",
+                        Kind = ShowCuePlayer.Models.ShowCueKind.Video,
+                        Category = "INTRO",
+                        AccentColorHex = "#3B82F6",
+                        StartSeconds = 3.0,
+                        EndSeconds = 18.0
+                    });
+                Assert.IsNotNull(cueEditWin);
+                cueEditWin.Close();
+
+                var slideEditWin = new ShowCuePlayer.Views.ShowDeckEditWindow(
+                    new ShowCuePlayer.Models.ShowSlideItem
+                    {
+                        SlideNumber = 1,
+                        Title = "Gala Slide",
+                        Caption = "Chúc mừng khai mạc",
+                        DurationOverrideSeconds = 15
+                    });
+                Assert.IsNotNull(slideEditWin);
+                slideEditWin.Close();
+
                 var videoWin = new ShowCuePlayer.Views.VideoWindow();
                 Assert.IsNotNull(videoWin);
 
@@ -1960,6 +1984,9 @@ public sealed class RuntimeIntegrationTests
 
                 var shown = win.PlayAsync(tempPng, 0, loop: true).GetAwaiter().GetResult();
                 Assert.IsTrue(shown);
+                win.SetSlideCaption("Chào mừng Gala Dinner");
+                Assert.AreEqual(System.Windows.Visibility.Visible, win.SlideCaptionOverlay.Visibility);
+                Assert.AreEqual("Chào mừng Gala Dinner", win.SlideCaptionText.Text);
                 Assert.AreEqual(System.Windows.Visibility.Collapsed, win.PlayerWebView.Visibility);
                 Assert.IsTrue(
                     win.ImageFront.Visibility == System.Windows.Visibility.Visible
@@ -1969,6 +1996,7 @@ public sealed class RuntimeIntegrationTests
                 Assert.AreEqual(System.Windows.Visibility.Visible, win.PlayerWebView.Visibility);
                 Assert.AreEqual(System.Windows.Visibility.Collapsed, win.ImageFront.Visibility);
                 Assert.AreEqual(System.Windows.Visibility.Collapsed, win.ImageBack.Visibility);
+                Assert.AreEqual(System.Windows.Visibility.Collapsed, win.SlideCaptionOverlay.Visibility);
             }
             catch (Exception ex) { staEx = ex; }
             finally
