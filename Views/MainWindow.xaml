@@ -306,63 +306,82 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
 
-                        <!-- Left Workspace Mode Tabs (KARAOKE | VIDEO · SLIDE · CUE) -->
-                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Height="32" Padding="11,0" Margin="0,0,5,0" Focusable="False"
-                                    Command="{Binding SelectKaraokeTabCommand}"
-                                    ToolTip="Giao diện chọn bài &amp; hàng chờ Karaoke (Web Operator)">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
-                                        <Setter Property="Content" Value="🎤 KARAOKE · HÀNG CHỜ"/>
-                                        <Setter Property="FontSize" Value="11"/>
-                                        <Setter Property="FontWeight" Value="Bold"/>
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsKaraokeDeckTab}" Value="True">
-                                                <Setter Property="Background" Value="{StaticResource AmberSubtleBrush}"/>
-                                                <Setter Property="BorderBrush" Value="{StaticResource AmberBorderBrush}"/>
-                                                <Setter Property="Foreground" Value="#FCD34D"/>
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                            </Button>
+                        <!-- Left Workspace Mode Tabs (Clean Segmented Track: Karaoke | Video · Slide · Cue) -->
+                        <Border Grid.Column="0" Background="{StaticResource BgDeepBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1"
+                                CornerRadius="8" Padding="3" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal">
+                                <Button Height="28" Padding="11,0" Focusable="False"
+                                        Command="{Binding SelectKaraokeTabCommand}"
+                                        ToolTip="Giao diện chọn bài &amp; hàng chờ Karaoke (Web Operator)">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="BorderThickness" Value="0"/>
+                                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+                                            <Setter Property="FontSize" Value="11"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsKaraokeDeckTab}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource BgCardBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <fa:IconBlock Icon="Microphone" FontSize="11.5" Foreground="{StaticResource AmberBrush}"
+                                                      VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock Text="Karaoke &amp; Hàng chờ" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
 
-                            <Button Height="32" Padding="11,0" Focusable="False"
-                                    Command="{Binding SelectShowMediaTabCommand}"
-                                    ToolTip="Phát Video lên PROGRAM, Chạy Slide Ảnh sự kiện &amp; Show Cue (Plan 4)">
-                                <Button.Style>
-                                    <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
-                                        <Setter Property="FontSize" Value="11"/>
-                                        <Setter Property="FontWeight" Value="Bold"/>
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsShowMediaDeckTab}" Value="True">
-                                                <Setter Property="Background" Value="{StaticResource AccentSubtleBrush}"/>
-                                                <Setter Property="BorderBrush" Value="{StaticResource AccentPrimaryBrush}"/>
-                                                <Setter Property="Foreground" Value="#93C5FD"/>
-                                            </DataTrigger>
-                                            <DataTrigger Binding="{Binding IsNonKaraokeOnProgram}" Value="True">
-                                                <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBrush}"/>
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </Button.Style>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="6" Height="6" Margin="0,0,6,0" VerticalAlignment="Center"
-                                             Fill="{StaticResource LiveEmeraldBrush}"
-                                             Visibility="{Binding IsNonKaraokeOnProgram, Converter={StaticResource BoolToVisibilityConverter}}"/>
-                                    <TextBlock Text="🎬 VIDEO · SLIDE · CUE" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-                        </StackPanel>
+                                <Button Height="28" Padding="11,0" Margin="2,0,0,0" Focusable="False"
+                                        Command="{Binding SelectShowMediaTabCommand}"
+                                        ToolTip="Phát Video lên PROGRAM, Chạy Slide Ảnh &amp; Show Cue (Plan 4)">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
+                                            <Setter Property="Background" Value="Transparent"/>
+                                            <Setter Property="BorderThickness" Value="0"/>
+                                            <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}"/>
+                                            <Setter Property="FontSize" Value="11"/>
+                                            <Setter Property="FontWeight" Value="SemiBold"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsShowMediaDeckTab}" Value="True">
+                                                    <Setter Property="Background" Value="{StaticResource BgCardBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}"/>
+                                                    <Setter Property="FontWeight" Value="Bold"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <fa:IconBlock Icon="Film" FontSize="11" Foreground="{StaticResource AccentHoverBrush}"
+                                                      VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <TextBlock Text="Video · Slide · Cue" VerticalAlignment="Center"/>
+                                        <Border Background="{StaticResource LiveEmeraldBrush}" CornerRadius="4"
+                                                Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                                Visibility="{Binding IsNonKaraokeOnProgram, Converter={StaticResource BoolToVisibilityConverter}}">
+                                            <TextBlock Text="ON" Foreground="#0A1812" FontSize="8.5" FontWeight="Bold"/>
+                                        </Border>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Border>
 
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="↩ VỀ KARAOKE" Height="32" Padding="10,0" Margin="0,0,6,0"
-                                    Focusable="False"
+                            <Button Height="30" Padding="10,0" Margin="0,0,6,0" Focusable="False"
                                     Style="{StaticResource ObsidianSuccessButtonStyle}"
                                     FontSize="10.5" FontWeight="Bold"
                                     Visibility="{Binding IsNonKaraokeOnProgram, Converter={StaticResource BoolToVisibilityConverter}}"
                                     Command="{Binding ReturnToKaraokeCommandCommand}"
-                                    ToolTip="Dừng Video/Slide và trả màn PROGRAM về Karaoke"/>
+                                    ToolTip="Dừng Video/Slide và trả màn PROGRAM về Karaoke">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <fa:IconBlock Icon="Undo" FontSize="9.5" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBlock Text="Về Karaoke" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
                                         Visibility="{Binding IsKaraokeDeckTab, Converter={StaticResource BoolToVisibilityConverter}}">
                                 <Border Background="{StaticResource AccentSubtleBrush}"
@@ -540,18 +559,29 @@
                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                                Style="{StaticResource TabularNumberTextStyle}"/>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="◀" Width="24" Height="24" Padding="0" Margin="4,0,2,0" FontSize="9.5" Focusable="False"
+                                        <Button Width="24" Height="24" Padding="0" Margin="4,0,2,0" Focusable="False"
                                                 Style="{StaticResource ObsidianActionButtonStyle}"
-                                                Command="{Binding PrevProgramMediaCommand}" ToolTip="Video / Slide trước"/>
-                                        <Button Content="⏯" Width="26" Height="24" Padding="0" Margin="0,0,2,0" FontSize="10" Focusable="False"
+                                                Command="{Binding PrevProgramMediaCommand}" ToolTip="Video / Slide trước">
+                                            <fa:IconBlock Icon="StepBackward" FontSize="8.5"/>
+                                        </Button>
+                                        <Button Width="24" Height="24" Padding="0" Margin="0,0,2,0" Focusable="False"
                                                 Style="{StaticResource ObsidianActionButtonStyle}"
-                                                Command="{Binding ToggleActiveProgramPlayPauseCommand}" ToolTip="Tạm dừng / Tiếp tục"/>
-                                        <Button Content="▶" Width="24" Height="24" Padding="0" Margin="0,0,4,0" FontSize="9.5" Focusable="False"
+                                                Command="{Binding ToggleActiveProgramPlayPauseCommand}" ToolTip="Tạm dừng / Tiếp tục">
+                                            <fa:IconBlock Icon="Pause" FontSize="8.5"/>
+                                        </Button>
+                                        <Button Width="24" Height="24" Padding="0" Margin="0,0,4,0" Focusable="False"
                                                 Style="{StaticResource ObsidianActionButtonStyle}"
-                                                Command="{Binding NextProgramMediaCommand}" ToolTip="Video / Slide tiếp theo"/>
-                                        <Button Content="↩ KTV" Height="24" Padding="7,0" FontSize="9.5" FontWeight="Bold" Focusable="False"
+                                                Command="{Binding NextProgramMediaCommand}" ToolTip="Video / Slide tiếp theo">
+                                            <fa:IconBlock Icon="StepForward" FontSize="8.5"/>
+                                        </Button>
+                                        <Button Height="24" Padding="8,0" FontSize="9.5" FontWeight="Bold" Focusable="False"
                                                 Style="{StaticResource ObsidianSuccessButtonStyle}"
-                                                Command="{Binding ReturnToKaraokeCommandCommand}" ToolTip="Trả về Karaoke"/>
+                                                Command="{Binding ReturnToKaraokeCommandCommand}" ToolTip="Trả về Karaoke">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <fa:IconBlock Icon="Undo" FontSize="8.5" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                <TextBlock Text="KTV" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Button>
                                     </StackPanel>
                                 </Grid>
                             </Border>
