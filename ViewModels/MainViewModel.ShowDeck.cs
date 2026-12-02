@@ -552,7 +552,7 @@ public sealed partial class MainViewModel
                 if (token.IsCancellationRequested || meta.DurationSeconds <= 0) continue;
 
                 var dispatcher = Application.Current?.Dispatcher;
-                if (dispatcher is not null && !dispatcher.HasShutdownStarted)
+                if (dispatcher is not null && !dispatcher.HasShutdownStarted && dispatcher.Thread.IsAlive && !dispatcher.CheckAccess())
                 {
                     await dispatcher.InvokeAsync(() =>
                     {
@@ -784,7 +784,7 @@ public sealed partial class MainViewModel
 
     private async Task<bool> StartShowAudioCueAsync(ShowStageCueItem cue, bool useFade)
     {
-        if (string.IsNullOrWhiteSpace(cue.FilePath) || !File.Exists(cue.FilePath))
+        if (_disposed || string.IsNullOrWhiteSpace(cue.FilePath) || !File.Exists(cue.FilePath))
         {
             StatusMessage = $"Không tìm thấy file Audio: {cue.Name}";
             return false;
@@ -794,9 +794,12 @@ public sealed partial class MainViewModel
         StopShowAudioCueImmediate(cue);
 
         var handle = await _audio.LoadAsync(cue.FilePath);
-        if (handle is 0 or -1)
+        if (_disposed || handle is 0 or -1)
         {
-            StatusMessage = $"Không phát được Audio Cue: {cue.Name}";
+            if (handle is not 0 and not -1)
+                try { _audio.Stop(handle); } catch { }
+            if (!_disposed)
+                StatusMessage = $"Không phát được Audio Cue: {cue.Name}";
             return false;
         }
 

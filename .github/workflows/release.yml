@@ -26,12 +26,17 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release tag: $version" }
           "value=$version" >> $env:GITHUB_OUTPUT
 
-      - name: Restore, build and test
+      - name: Restore dependencies
         shell: pwsh
-        run: |
-          dotnet restore ShowCuePlayer.sln
-          dotnet build ShowCuePlayer.sln -c Release --no-restore -p:Version=${{ steps.version.outputs.value }}
-          dotnet test ShowCuePlayer.Tests/ShowCuePlayer.Tests.csproj -c Release --no-build --logger "console;verbosity=normal"
+        run: dotnet restore ShowCuePlayer.sln
+
+      - name: Build Release
+        shell: pwsh
+        run: dotnet build ShowCuePlayer.sln -c Release --no-restore -p:Version=${{ steps.version.outputs.value }}
+
+      - name: Run test suite
+        shell: pwsh
+        run: dotnet test ShowCuePlayer.Tests/ShowCuePlayer.Tests.csproj -c Release --no-build --logger "console;verbosity=normal" --blame-hang-timeout 30s
 
       - name: Publish self-contained x64
         shell: pwsh
