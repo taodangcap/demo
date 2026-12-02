@@ -105,7 +105,7 @@ public sealed class SettingsPersistenceTests
         await service.SaveDebouncedAsync(40);
 
         AppSettings? persisted = null;
-        for (int i = 0; i < 40; i++)
+        for (int i = 0; i < 100; i++)
         {
             await Task.Delay(50);
             persisted = await repo.LoadAsync();

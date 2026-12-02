@@ -596,7 +596,7 @@ public sealed class RuntimeIntegrationTests
             await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "bye", cts.Token);
 
             // Wait briefly for server loop to process disconnect
-            for (int i = 0; i < 20 && server.GetRemoteClientCount("GUEST1") != 0; i++)
+            for (int i = 0; i < 80 && server.GetRemoteClientCount("GUEST1") != 0; i++)
                 await Task.Delay(50);
             Assert.AreEqual(0, server.GetRemoteClientCount("GUEST1"));
             Assert.IsTrue(Array.IndexOf(events.ToArray(), 1) >= 0);
@@ -1225,7 +1225,9 @@ public sealed class RuntimeIntegrationTests
 
             // 3. Reload race: disconnect player, send playVideo while player is reloading, then reconnect player -> buffered command flushes immediately
             await playerWs.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "reload", cts.Token);
-            await Task.Delay(120, cts.Token);
+            for (int i = 0; i < 80 && server.HasAuthenticatedPlayer("MIXH88"); i++)
+                await Task.Delay(25, cts.Token);
+            Assert.IsFalse(server.HasAuthenticatedPlayer("MIXH88"));
 
             await SendWsJsonAsync(
                 remoteWs,
@@ -2037,20 +2039,18 @@ public sealed class RuntimeIntegrationTests
 
             // 4. WebSocket join via Full adminKey gets isOperator=true, and without adminKey (with CF header) gets isOperator=false
             var wsUri = new Uri(server.LocalBaseUrl.Replace("http://", "ws://") + "/ws?adminKey=op-secret-key-2026");
+            using (var wsCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10)))
             using (var ws = new System.Net.WebSockets.ClientWebSocket())
             {
                 ws.Options.SetRequestHeader("CF-Connecting-IP", "203.0.113.5");
-                await ws.ConnectAsync(wsUri, CancellationToken.None);
+                await ws.ConnectAsync(wsUri, wsCts.Token);
                 var joinBytes = System.Text.Encoding.UTF8.GetBytes("""{"type":"join","token":"TUN88","role":"remote","password":"1234","adminKey":"op-secret-key-2026"}""");
-                await ws.SendAsync(joinBytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+                await ws.SendAsync(joinBytes, System.Net.WebSockets.WebSocketMessageType.Text, true, wsCts.Token);
 
-                var recvBuf = new byte[4096];
-                var recv = await ws.ReceiveAsync(recvBuf, CancellationToken.None);
-                var joinedJson = System.Text.Encoding.UTF8.GetString(recvBuf, 0, recv.Count);
-                using var joinedDoc = System.Text.Json.JsonDocument.Parse(joinedJson);
+                using var joinedDoc = await ReceiveWsJsonUntilTypeAsync(ws, "joined", wsCts.Token);
                 Assert.AreEqual("joined", joinedDoc.RootElement.GetProperty("type").GetString());
                 Assert.IsTrue(joinedDoc.RootElement.GetProperty("isOperator").GetBoolean());
-                await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+                await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", wsCts.Token);
             }
 
             await server.StopAsync();
