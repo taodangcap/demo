@@ -51,6 +51,8 @@ public interface IVideoPlayerService
     void SetMasterVolume(double masterVolume);
     void SetMuted(bool enabled);
     void SetLoop(bool enabled);
+    void SetImageStretchMode(System.Windows.Media.Stretch stretch);
+    void ShowKaraokeProgram(bool autoResumeMedia = false);
     void SetTargetScreen(Screen? screen, bool forceFullscreen = false);
     List<Screen> GetAvailableScreens();
     void ApplyLedProfile(LedOutputProfile profile);
@@ -126,6 +128,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
 
     private bool _isWindowedOutput;
     private bool _forceFullscreen;
+    private System.Windows.Media.Stretch _imageStretchMode = System.Windows.Media.Stretch.Uniform;
 
     public bool IsOutputArmed => _isOutputArmed;
     public bool IsWindowedOutput => _isWindowedOutput;
@@ -756,6 +759,22 @@ public sealed class VideoPlayerService : IVideoPlayerService
         RunOnUi(() => _videoWindow?.SetLoop(enabled));
     }
 
+    public void SetImageStretchMode(System.Windows.Media.Stretch stretch)
+    {
+        _imageStretchMode = stretch;
+        RunOnUi(() => _videoWindow?.SetImageStretchMode(stretch));
+    }
+
+    public void ShowKaraokeProgram(bool autoResumeMedia = false)
+    {
+        _playOperationId++;
+        _isPlaying = false;
+        _activeOwnerId = null;
+        _isStandby = false;
+        RunOnUi(() => _videoWindow?.ShowKaraokeProgram(autoResumeMedia));
+        RaiseState();
+    }
+
     private double GetEffectiveVolume()
         => _isMuted ? 0 : Math.Clamp(_currentVolume * _masterVolume, 0, 1);
 
@@ -815,6 +834,7 @@ public sealed class VideoPlayerService : IVideoPlayerService
         _videoWindow = new VideoWindow();
         _videoWindow.ApplyLedProfile(_activeLedProfile);
         _videoWindow.ApplyStagePreferences(_backdropStretchMode, _marqueeSpeed, _marqueeSize);
+        _videoWindow.SetImageStretchMode(_imageStretchMode);
         if (_activeTestPattern is LedTestPattern pattern)
             _videoWindow.ShowTestPattern(pattern);
         if (_isEventBackdropActive)
@@ -847,17 +867,21 @@ public sealed class VideoPlayerService : IVideoPlayerService
             // Loop is restarted inside VideoWindow — do not treat as end
             if (_isLooping) return;
             _isPlaying = false;
+            var owner = _activeOwnerId;
+            _activeOwnerId = null;
             RaiseState();
-            if (_activeOwnerId is Guid owner)
-                MediaEnded?.Invoke(this, owner);
+            if (owner is Guid endedOwner)
+                MediaEnded?.Invoke(this, endedOwner);
         };
         _videoWindow.ImageEnded += (_, _) =>
         {
             if (_isLooping) return;
             _isPlaying = false;
+            var owner = _activeOwnerId;
+            _activeOwnerId = null;
             RaiseState();
-            if (_activeOwnerId is Guid owner)
-                MediaEnded?.Invoke(this, owner);
+            if (owner is Guid endedOwner)
+                MediaEnded?.Invoke(this, endedOwner);
         };
 
         if (_isPreviewOnlyOutput)

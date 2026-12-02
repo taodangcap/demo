@@ -678,6 +678,9 @@ public sealed class RuntimeIntegrationTests
                 Assert.IsTrue(shareTunnelWin.CurrentShareUrl.Contains("adminKey=opKeySecret123", StringComparison.Ordinal));
                 Assert.IsFalse(shareTunnelWin.CurrentShareUrl.Contains("guest=1", StringComparison.Ordinal));
 
+                var showDeckView = new ShowCuePlayer.Views.ShowMediaDeckView();
+                Assert.IsNotNull(showDeckView);
+
                 var videoWin = new ShowCuePlayer.Views.VideoWindow();
                 Assert.IsNotNull(videoWin);
 
@@ -1929,6 +1932,58 @@ public sealed class RuntimeIntegrationTests
 
         if (staEx is not null)
             Assert.Fail($"STA VideoWindow fullscreen canvas test failed: {staEx}");
+    }
+
+    [TestMethod]
+    public void VideoWindow_PlaySlideAndReturnToKaraoke_SwitchesLayersCleanly()
+    {
+        var tempPng = Path.Combine(Path.GetTempPath(), $"scp-slide-{Guid.NewGuid():N}.png");
+        var pixels = new byte[16 * 16 * 4];
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+            16, 16, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, 16 * 4);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+        using (var fs = File.Create(tempPng))
+            encoder.Save(fs);
+
+        Exception? staEx = null;
+        var thread = new Thread(() =>
+        {
+            ShowCuePlayer.Views.VideoWindow? win = null;
+            try
+            {
+                win = new ShowCuePlayer.Views.VideoWindow();
+                win.PlayerWebView.Visibility = System.Windows.Visibility.Visible;
+                win.SetImageStretchMode(System.Windows.Media.Stretch.UniformToFill);
+                Assert.AreEqual(System.Windows.Media.Stretch.UniformToFill, win.ImageFront.Stretch);
+                Assert.AreEqual(System.Windows.Media.Stretch.UniformToFill, win.ImageBack.Stretch);
+
+                var shown = win.PlayAsync(tempPng, 0, loop: true).GetAwaiter().GetResult();
+                Assert.IsTrue(shown);
+                Assert.AreEqual(System.Windows.Visibility.Collapsed, win.PlayerWebView.Visibility);
+                Assert.IsTrue(
+                    win.ImageFront.Visibility == System.Windows.Visibility.Visible
+                    || win.ImageBack.Visibility == System.Windows.Visibility.Visible);
+
+                win.ShowKaraokeProgram();
+                Assert.AreEqual(System.Windows.Visibility.Visible, win.PlayerWebView.Visibility);
+                Assert.AreEqual(System.Windows.Visibility.Collapsed, win.ImageFront.Visibility);
+                Assert.AreEqual(System.Windows.Visibility.Collapsed, win.ImageBack.Visibility);
+            }
+            catch (Exception ex) { staEx = ex; }
+            finally
+            {
+                try { if (win is not null) { win.AllowClose = true; win.Close(); } } catch { }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        try { if (File.Exists(tempPng)) File.Delete(tempPng); } catch { }
+
+        if (staEx is not null)
+            Assert.Fail($"VideoWindow slide/karaoke layer handoff test failed: {staEx}");
     }
 
     [TestMethod]

@@ -191,6 +191,29 @@ public partial class MainWindow : Window
             }
             ApplyEffectiveMasterVolumes();
         }
+
+        if (e.PropertyName is nameof(MainViewModel.ProgramMediaPositionSeconds)
+            or nameof(MainViewModel.ProgramMediaDurationSeconds)
+            or nameof(MainViewModel.ActiveProgramSource))
+        {
+            Dispatcher.BeginInvoke(SyncNonKaraokeProgramSliderFromViewModel);
+        }
+    }
+
+    private void SyncNonKaraokeProgramSliderFromViewModel()
+    {
+        if (ViewModel is null || _karaokeProgressSeeking) return;
+        if (!ViewModel.IsNonKaraokeOnProgram)
+        {
+            ResetKaraokeProgress();
+            return;
+        }
+
+        var max = Math.Max(1.0, ViewModel.ProgramMediaDurationSeconds);
+        KaraokeProgressSlider.Maximum = max;
+        KaraokeProgressSlider.Value = Math.Clamp(ViewModel.ProgramMediaPositionSeconds, 0, max);
+        KaraokeElapsedText.Text = ViewModel.ProgramMediaElapsedDisplay;
+        KaraokeDurationText.Text = ViewModel.ProgramMediaDurationDisplay;
     }
 
     private void MainWindow_StateChanged(object? sender, EventArgs e)
@@ -875,6 +898,10 @@ public partial class MainWindow : Window
                 ViewModel.VideoPlayer.SetPreviewOnlyOutput();
                 await OpenKaraokeOutputAsync(skipRemoteNavigate: true);
             }
+            else if (ViewModel.IsNonKaraokeOnProgram)
+            {
+                await ViewModel.ReturnToKaraokeAsync(useFade: false);
+            }
 
             // 2. Auto-open Màn 2 Fullscreen on multi-monitor setups (1-monitor stays cleanly inside PROGRAM).
             await TryAutoOpenSecondaryScreenAsync();
@@ -976,7 +1003,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() => OnKaraokeProgressChanged(positionSeconds, durationSeconds));
             return;
         }
-        if (_karaokeProgressSeeking || durationSeconds <= 0) return;
+        if (_karaokeProgressSeeking || durationSeconds <= 0 || ViewModel?.IsNonKaraokeOnProgram == true) return;
         KaraokeProgressSlider.Maximum = durationSeconds;
         KaraokeProgressSlider.Value = Math.Clamp(positionSeconds, 0, durationSeconds);
         KaraokeElapsedText.Text = FormatKaraokeTime(positionSeconds);
@@ -2483,6 +2510,11 @@ public partial class MainWindow : Window
         KaraokeElapsedText.Text = FormatKaraokeTime(position);
         try
         {
+            if (ViewModel?.ActiveProgramSource == Models.ShowProgramSourceKind.LocalVideo)
+            {
+                ViewModel.SeekActiveLocalVideo(position);
+                return;
+            }
             if (ViewModel?.VideoPlayer.OutputWindow is { } outputWindow)
                 await outputWindow.SeekKaraokeAsync(position);
         }
@@ -2982,6 +3014,7 @@ public partial class MainWindow : Window
     private void ApplyEffectiveMasterVolumes()
     {
         ViewModel?.VideoPlayer.OutputWindow?.SetKaraokeVolume(GetEffectiveKaraokeVolume());
+        ViewModel?.ApplyShowCueDuckMultiplier(_mcDuckMultiplier);
         ApplyAllSoundEffectVolumes();
     }
 

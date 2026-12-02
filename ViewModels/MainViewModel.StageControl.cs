@@ -37,7 +37,7 @@ public sealed partial class MainViewModel
 
     public bool IsKaraokeConfigurationEnabled => IsShowConfigurationEnabled && !IsLedFrozen;
     public bool CanOpenFullscreen => SelectedVideoScreen?.Screen is not null;
-    public bool CanTurnOffExternalOutput => IsKaraokeOutputOn && !_videoPlayer.IsPreviewOnlyOutput;
+    public bool CanTurnOffExternalOutput => (IsKaraokeOutputOn || _videoPlayer.IsOutputArmed) && !_videoPlayer.IsPreviewOnlyOutput;
     public string FullscreenButtonText => SelectedVideoScreen is not null
         ? $"{SelectedVideoScreen.ShortName} · FULL"
         : "MÀN PHỤ · FULL";

@@ -25,13 +25,13 @@ public sealed class MetadataService : IMetadataService
     private static readonly HashSet<string> SupportedVideoExtensions =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".mp4", ".wmv", ".avi", ".mkv", ".mov", ".m4v"
+            ".mp4", ".wmv", ".avi", ".mkv", ".mov", ".m4v", ".webm"
         };
 
     private static readonly HashSet<string> SupportedImageExtensions =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            ".jpg", ".jpeg", ".png", ".bmp", ".gif"
+            ".jpg", ".jpeg", ".png", ".bmp", ".gif", ".webp"
         };
 
     public static bool IsSupported(string path)
@@ -39,6 +39,12 @@ public sealed class MetadataService : IMetadataService
         var ext = System.IO.Path.GetExtension(path).ToLowerInvariant();
         return SupportedAudioExtensions.Contains(ext) || SupportedVideoExtensions.Contains(ext) || SupportedImageExtensions.Contains(ext);
     }
+
+    public static bool IsAudioFormat(string path)
+        => SupportedAudioExtensions.Contains(System.IO.Path.GetExtension(path));
+
+    public static bool IsVideoOnlyFormat(string path)
+        => SupportedVideoExtensions.Contains(System.IO.Path.GetExtension(path));
 
     public static bool IsVideoFormat(string path)
     {

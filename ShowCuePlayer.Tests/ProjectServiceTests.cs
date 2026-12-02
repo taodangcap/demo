@@ -346,6 +346,8 @@ public sealed class ProjectServiceTests
         public void SetMasterVolume(double masterVolume) { }
         public void SetMuted(bool enabled) { }
         public void SetLoop(bool enabled) { }
+        public void SetImageStretchMode(System.Windows.Media.Stretch stretch) { }
+        public void ShowKaraokeProgram(bool autoResumeMedia = false) { }
         public System.Collections.Generic.List<System.Windows.Forms.Screen> GetAvailableScreens() => new(System.Windows.Forms.Screen.AllScreens);
         public void ApplyLedProfile(LedOutputProfile profile) => ActiveLedProfile = profile;
         public void ShowTestPattern(LedTestPattern pattern) { }

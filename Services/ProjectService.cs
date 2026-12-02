@@ -96,6 +96,14 @@ public sealed class ProjectService : IProjectService, IDisposable
             project.Settings ??= new AppSettings();
             project.Settings.Validate();
             project.KaraokeState?.Normalize();
+            project.ShowStageCues ??= new List<ShowStageCueItem>();
+            foreach (var cue in project.ShowStageCues)
+                cue?.Normalize();
+            project.SlideItems ??= new List<ShowSlideItem>();
+            foreach (var slide in project.SlideItems)
+                slide?.Normalize();
+            project.SlideSettings ??= new ShowSlideDeckSettings();
+            project.SlideSettings.Normalize();
             project.FilePath = filePath;
             Current = project;
             CurrentFilePath = filePath;

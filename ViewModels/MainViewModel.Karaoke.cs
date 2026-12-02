@@ -573,7 +573,7 @@ public sealed partial class MainViewModel
 
     public void RefreshProgramTally()
     {
-        if (!IsKaraokeOutputOn)
+        if (!IsKaraokeOutputOn && !_videoPlayer.IsOutputArmed)
         {
             ProgramTallyText = "● OFFLINE";
             ProgramTallyState = "OFF";
@@ -581,9 +581,22 @@ public sealed partial class MainViewModel
             return;
         }
 
+        var liveTag = ActiveProgramSource switch
+        {
+            ShowProgramSourceKind.LocalVideo => "VIDEO · ",
+            ShowProgramSourceKind.Slide => "SLIDE · ",
+            _ => "LIVE · "
+        };
+        var previewPrefix = ActiveProgramSource switch
+        {
+            ShowProgramSourceKind.LocalVideo => "VIDEO · ",
+            ShowProgramSourceKind.Slide => "SLIDE · ",
+            _ => string.Empty
+        };
+
         if (_videoPlayer.IsPreviewOnlyOutput)
         {
-            ProgramTallyText = "● PREVIEW";
+            ProgramTallyText = $"● {previewPrefix}PREVIEW";
             ProgramTallyState = "PREVIEW";
             ProgramOutputTargetState = "PREVIEW";
             return;
@@ -591,7 +604,7 @@ public sealed partial class MainViewModel
 
         if (_videoPlayer.IsWindowedOutput)
         {
-            ProgramTallyText = "● LIVE · CỬA SỔ";
+            ProgramTallyText = $"● {liveTag}CỬA SỔ";
             ProgramTallyState = "LIVE";
             ProgramOutputTargetState = "WINDOWED";
             return;
@@ -600,7 +613,7 @@ public sealed partial class MainViewModel
         var screenShort = SelectedVideoScreen?.ShortName;
         if (string.IsNullOrWhiteSpace(screenShort))
             screenShort = "M2";
-        ProgramTallyText = $"● LIVE · {screenShort} FULL";
+        ProgramTallyText = $"● {liveTag}{screenShort} FULL";
         ProgramTallyState = "LIVE";
         ProgramOutputTargetState = "FULLSCREEN";
     }

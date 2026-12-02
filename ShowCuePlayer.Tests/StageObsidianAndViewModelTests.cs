@@ -53,7 +53,17 @@ public sealed class StageObsidianAndViewModelTests
         public event EventHandler? OutputStateChanged;
 
         public Task<bool> PrepareAsync(string filePath) => Task.FromResult(true);
-        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false) => Task.FromResult(true);
+        public System.Windows.Media.Stretch LastImageStretchMode { get; private set; } = System.Windows.Media.Stretch.Uniform;
+        public string? LastPlayedPath { get; private set; }
+        public Task<bool> PlayAsync(Guid ownerId, string filePath, double volume = 1.0, bool loop = false)
+        {
+            IsOutputArmed = true;
+            ActiveOwnerId = ownerId;
+            LastPlayedPath = filePath;
+            IsPlaying = true;
+            OutputStateChanged?.Invoke(this, EventArgs.Empty);
+            return Task.FromResult(true);
+        }
         public void Pause() => IsPlaying = false;
         public void Resume() => IsPlaying = true;
         public bool Restart(Guid ownerId) => true;
@@ -66,6 +76,8 @@ public sealed class StageObsidianAndViewModelTests
         public void SetMasterVolume(double masterVolume) { }
         public void SetMuted(bool enabled) => IsMuted = enabled;
         public void SetLoop(bool enabled) { }
+        public void SetImageStretchMode(System.Windows.Media.Stretch stretch) => LastImageStretchMode = stretch;
+        public void ShowKaraokeProgram(bool autoResumeMedia = false) { IsPlaying = false; ActiveOwnerId = null; OutputStateChanged?.Invoke(this, EventArgs.Empty); }
         public List<Screen> GetAvailableScreens() => new(Screen.AllScreens);
         public void ApplyLedProfile(LedOutputProfile profile) => ActiveLedProfile = profile;
         public void ShowTestPattern(LedTestPattern pattern) { ActiveTestPattern = pattern; TestPatternVersion++; }
@@ -501,6 +513,188 @@ public sealed class StageObsidianAndViewModelTests
                 "2026-12-01T10:00:00Z INF |  https://three-leaves-draws-sticky.trycloudflare.com  |"));
         Assert.IsNull(KaraokeTunnelService.TryExtractQuickTunnelUrl("ERR failed to connect"));
         Assert.IsNull(KaraokeTunnelService.TryExtractQuickTunnelUrl(null));
+    }
+
+    [TestMethod]
+    public void ShowDeck_VideoSlideAndSevenZyxRoundTrip_WorkCohesively()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"scp-showdeck-{Guid.NewGuid():N}");
+        var webRoot = Path.Combine(tempDir, "wwwroot");
+        Directory.CreateDirectory(webRoot);
+        File.WriteAllText(Path.Combine(webRoot, "index.html"), "<html>ok</html>");
+        var videoFile = Path.Combine(tempDir, "sponsor_intro.mp4");
+        var audioFile = Path.Combine(tempDir, "gala_jingle.wav");
+        File.WriteAllBytes(videoFile, new byte[] { 0x00, 0x00, 0x00, 0x18 });
+        File.WriteAllBytes(audioFile, new byte[] { 0x52, 0x49, 0x46, 0x46 });
+        var slide1 = CreateTinyPngFile(Path.Combine(tempDir, "slide_01.png"));
+        var slide2 = CreateTinyPngFile(Path.Combine(tempDir, "slide_02.png"));
+        var projectPath = Path.Combine(tempDir, "event-show.7zyx");
+
+        Exception? staEx = null;
+        var thread = new Thread(() =>
+        {
+            MainViewModel? vm1 = null;
+            MainViewModel? vm2 = null;
+            SettingsService? settingsSvc1 = null;
+            SettingsService? settingsSvc2 = null;
+            BassAudioEngine? audio1 = null;
+            BassAudioEngine? audio2 = null;
+            LocalKaraokeServer? server1 = null;
+            LocalKaraokeServer? server2 = null;
+            YouTubeProxyService? yt1 = null;
+            YouTubeProxyService? yt2 = null;
+            IHotkeyService? hk1 = null;
+            IHotkeyService? hk2 = null;
+
+            try
+            {
+                var db1 = DatabaseService.CreateForPath(NullLogger<DatabaseService>.Instance, Path.Combine(tempDir, "d1.db"));
+                db1.InitializeAsync().GetAwaiter().GetResult();
+                settingsSvc1 = new SettingsService(new SettingsRepository(db1, NullLogger<SettingsRepository>.Instance));
+                audio1 = new BassAudioEngine(NullLogger<BassAudioEngine>.Instance);
+                var fade1 = new FadeEngine(NullLogger<FadeEngine>.Instance);
+                var cross1 = new CrossfadeEngine(audio1, fade1, NullLogger<CrossfadeEngine>.Instance);
+                var meta1 = new MetadataService();
+                var pre1 = new PreloadManager(audio1, NullLogger<PreloadManager>.Instance);
+                var imp1 = new ImportService(meta1);
+                var proj1 = new ProjectService(projectPath);
+                var search1 = new SearchService();
+                hk1 = new HotkeyService(NullLogger<HotkeyService>.Instance);
+                var vp1 = new FakeVideoPlayerService();
+                var hub1 = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+                yt1 = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+                server1 = new LocalKaraokeServer(NullLogger<LocalKaraokeServer>.Instance, hub1, yt1, webRoot, Path.Combine(tempDir, "fx1.json"), settingsSvc1);
+
+                var sc1 = new ServiceCollection();
+                sc1.AddSingleton<IFadeEngine>(fade1);
+                sc1.AddSingleton<IMetadataService>(meta1);
+                using var p1 = sc1.BuildServiceProvider();
+
+                vm1 = new MainViewModel(p1, audio1, imp1, proj1, search1, settingsSvc1, hk1, vp1, pre1, cross1, server1);
+                vm1.InitializationTask.GetAwaiter().GetResult();
+
+                // 1. Add Video + Audio Show Cues and verify filtering + live remaining display
+                var addedCues = vm1.AddShowCuesFromPathsAsync(new[] { videoFile, audioFile }).GetAwaiter().GetResult();
+                Assert.AreEqual(2, addedCues);
+                Assert.AreEqual(2, vm1.ShowStageCues.Count);
+                Assert.AreEqual(ShowCueKind.Video, vm1.ShowStageCues[0].Kind);
+                Assert.AreEqual(ShowCueKind.Audio, vm1.ShowStageCues[1].Kind);
+
+                vm1.ShowStageCues[0].UpdatePlaybackProgress(15.0, 90.0);
+                vm1.ShowStageCues[0].IsPlaying = true;
+                Assert.AreEqual("-1:15", vm1.ShowStageCues[0].RemainingDisplay);
+                vm1.ShowStageCues[0].ResetPlaybackState();
+
+                vm1.SetShowCueFilterCommand.Execute("AUDIO");
+                Assert.AreEqual(1, vm1.FilteredShowCues.Count);
+                Assert.AreEqual(ShowCueKind.Audio, vm1.FilteredShowCues[0].Kind);
+                vm1.SetShowCueFilterCommand.Execute("ALL");
+                Assert.AreEqual(2, vm1.FilteredShowCues.Count);
+
+                // 2. Play local Video Cue onto PROGRAM and return cleanly to Karaoke
+                Assert.IsTrue(vm1.PlayShowCueAsync(vm1.ShowStageCues[0], useFade: true).GetAwaiter().GetResult());
+                Assert.AreEqual(ShowProgramSourceKind.LocalVideo, vm1.ActiveProgramSource);
+                Assert.AreEqual(videoFile, vp1.LastPlayedPath);
+                StringAssert.Contains(vm1.ProgramTallyText, "VIDEO · ");
+
+                // 3. Add Slide images, start Slideshow, verify Stretch mode, Next/Prev/Pause & ReturnToKaraoke
+                Assert.AreEqual(2, vm1.AddSlideImagesFromPaths(new[] { slide1, slide2 }));
+                vm1.SlideSettings.IntervalSeconds = 8;
+                vm1.SlideSettings.StretchFill = true;
+                Assert.AreEqual(System.Windows.Media.Stretch.UniformToFill, vp1.LastImageStretchMode);
+
+                vm1.StartSlideshowCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+                Assert.AreEqual(ShowProgramSourceKind.Slide, vm1.ActiveProgramSource);
+                Assert.IsTrue(vm1.IsSlidePlaying);
+                Assert.AreEqual(0, vm1.CurrentSlideIndex);
+                Assert.IsTrue(vm1.SlideItems[0].IsActive);
+                Assert.IsFalse(vm1.SlideItems[1].IsActive);
+                Assert.AreEqual(slide1, vp1.LastPlayedPath);
+
+                vm1.NextSlideCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+                Assert.AreEqual(1, vm1.CurrentSlideIndex);
+                Assert.IsTrue(vm1.SlideItems[1].IsActive);
+                Assert.AreEqual(slide2, vp1.LastPlayedPath);
+
+                vm1.PrevSlideCommand.ExecuteAsync(null).GetAwaiter().GetResult();
+                Assert.AreEqual(0, vm1.CurrentSlideIndex);
+
+                vm1.ReturnToKaraokeAsync(useFade: false).GetAwaiter().GetResult();
+                Assert.AreEqual(ShowProgramSourceKind.Karaoke, vm1.ActiveProgramSource);
+                Assert.IsFalse(vm1.IsSlidePlaying);
+
+                // 4. .7zyx round-trip preserves Show Cues + Slides + SlideSettings
+                vm1.FlushAutoSaveBlocking();
+                vm1.Dispose();
+                vm1 = null;
+
+                var db2 = DatabaseService.CreateForPath(NullLogger<DatabaseService>.Instance, Path.Combine(tempDir, "d2.db"));
+                db2.InitializeAsync().GetAwaiter().GetResult();
+                settingsSvc2 = new SettingsService(new SettingsRepository(db2, NullLogger<SettingsRepository>.Instance));
+                audio2 = new BassAudioEngine(NullLogger<BassAudioEngine>.Instance);
+                var fade2 = new FadeEngine(NullLogger<FadeEngine>.Instance);
+                var cross2 = new CrossfadeEngine(audio2, fade2, NullLogger<CrossfadeEngine>.Instance);
+                var meta2 = new MetadataService();
+                var pre2 = new PreloadManager(audio2, NullLogger<PreloadManager>.Instance);
+                var imp2 = new ImportService(meta2);
+                var proj2 = new ProjectService(projectPath);
+                var search2 = new SearchService();
+                hk2 = new HotkeyService(NullLogger<HotkeyService>.Instance);
+                var vp2 = new FakeVideoPlayerService();
+                var hub2 = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+                yt2 = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+                server2 = new LocalKaraokeServer(NullLogger<LocalKaraokeServer>.Instance, hub2, yt2, webRoot, Path.Combine(tempDir, "fx2.json"), settingsSvc2);
+
+                var sc2 = new ServiceCollection();
+                sc2.AddSingleton<IFadeEngine>(fade2);
+                sc2.AddSingleton<IMetadataService>(meta2);
+                using var p2 = sc2.BuildServiceProvider();
+
+                vm2 = new MainViewModel(p2, audio2, imp2, proj2, search2, settingsSvc2, hk2, vp2, pre2, cross2, server2);
+                vm2.InitializationTask.GetAwaiter().GetResult();
+
+                Assert.AreEqual(2, vm2.ShowStageCues.Count);
+                Assert.AreEqual(2, vm2.SlideItems.Count);
+                Assert.AreEqual(8.0, vm2.SlideSettings.IntervalSeconds, 0.01);
+                Assert.IsTrue(vm2.SlideSettings.StretchFill);
+            }
+            catch (Exception ex) { staEx = ex; }
+            finally
+            {
+                try { vm1?.Dispose(); } catch { }
+                try { vm2?.Dispose(); } catch { }
+                try { hk1?.Dispose(); } catch { }
+                try { hk2?.Dispose(); } catch { }
+                try { audio1?.Dispose(); } catch { }
+                try { audio2?.Dispose(); } catch { }
+                try { server1?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+                try { server2?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
+                try { yt1?.Dispose(); } catch { }
+                try { yt2?.Dispose(); } catch { }
+                try { settingsSvc1?.Dispose(); } catch { }
+                try { settingsSvc2?.Dispose(); } catch { }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+
+        if (staEx is not null)
+            Assert.Fail($"ShowDeck STA test failed: {staEx}");
+    }
+
+    private static string CreateTinyPngFile(string path)
+    {
+        var pixels = new byte[8 * 8 * 4];
+        var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+            8, 8, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, pixels, 8 * 4);
+        var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+        encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
+        return path;
     }
 
     private static string FindDemoRootDirectory()

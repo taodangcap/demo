@@ -157,6 +157,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Settings.SettingsChanged += OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
+        InitializeShowDeck();
         LoadVideoScreens();
         InitializationTask = InitializeAsync();
     }
@@ -1439,7 +1440,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var effect = Settings.Current.KaraokeSoundEffects.FirstOrDefault(item =>
             Guid.TryParse(item.Id, out var effectId) && effectId == cueId);
         if (effect is not null)
+        {
             SoundEffectHotkeyPressed?.Invoke(effect.Id);
+            return;
+        }
+
+        var showCue = ShowStageCues.FirstOrDefault(item => item.Id == cueId);
+        if (showCue is not null)
+            _ = ToggleShowCueAsync(showCue);
     }
 
     // ─── Project Sync ─────────────────────────────────────────────
@@ -1456,6 +1464,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             Settings.Current.KaraokeSoundEffects);
         _project.Current.WebSoundEffects = _localServer.GetWebSoundEffectsSnapshot();
         _project.Current.KaraokeState = _localServer.GetPersistedKaraokeState();
+        SyncShowDeckToProject();
     }
 
     private async Task LoadProjectIntoGridAsync(ProjectModel proj, bool isStartupRestore = false)
@@ -1534,6 +1543,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (proj.KaraokeState is not null)
                 _localServer.SetPersistedKaraokeState(proj.KaraokeState, markHostRestore: true);
+
+            LoadShowDeckFromProject(proj);
 
             if (!isStartupRestore)
             {
@@ -1729,6 +1740,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 DetachAndDisposeCue(c);
         }
         _preload.Clear();
+        DisposeShowDeck();
         _importGate.Dispose();
         _mixerTakeGate.Dispose();
         _projectSaveGate.Dispose();

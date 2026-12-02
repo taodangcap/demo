@@ -97,6 +97,12 @@ public class ProjectModel
     public JsonNode? WebSoundEffects { get; set; }
     /// <summary>Full Karaoke queue, watch history, search history and custom playlists.</summary>
     public KaraokeSessionSnapshot? KaraokeState { get; set; }
+    /// <summary>Plan 4 Video/Audio Show Cues and Intro/Sponsor clips.</summary>
+    public List<ShowStageCueItem> ShowStageCues { get; set; } = new();
+    /// <summary>Program Slideshow deck image items.</summary>
+    public List<ShowSlideItem> SlideItems { get; set; } = new();
+    /// <summary>Program Slideshow deck timing/loop configuration.</summary>
+    public ShowSlideDeckSettings SlideSettings { get; set; } = new();
     public string? ActivePlaylistId { get; set; }
     public string FilePath { get; set; } = string.Empty;
 }

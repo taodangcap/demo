@@ -589,7 +589,8 @@ public partial class VideoWindow : Window
     public bool IsKaraokeSessionActive
         => KaraokeWebView.Visibility == Visibility.Visible
            || _karaokeHiddenForOverlay
-           || _isKaraokeNavigating;
+           || _isKaraokeNavigating
+           || KaraokeWebView.Source is not null;
 
     /// <summary>
     /// Set to true before intentionally closing/disarming the output window (e.g. app exit or DisarmOutput).
@@ -1340,6 +1341,33 @@ public partial class VideoWindow : Window
         ShowIdle();
     }
 
+    public void SetImageStretchMode(Stretch stretch)
+    {
+        ImageFront.Stretch = stretch;
+        ImageBack.Stretch = stretch;
+    }
+
+    public void ShowKaraokeProgram(bool autoResumeMedia = false)
+    {
+        CancelPendingLocalMediaStart();
+        ResetLocalMediaPipeline();
+        StopImageTimer();
+        _isImageActive = false;
+        HideImages();
+        IdlePanel.Visibility = Visibility.Collapsed;
+        _karaokeHiddenForOverlay = false;
+        KaraokeWebView.Visibility = Visibility.Visible;
+        try
+        {
+            if (KaraokeWebView.CoreWebView2 is { } core)
+                core.IsMuted = _karaokeMuted;
+        }
+        catch { /* navigation in progress */ }
+        if (autoResumeMedia)
+            ResumeKaraokeMedia();
+        RefreshProgramLayout();
+    }
+
     public async Task<bool> PlayAsync(string filePath, double volume, bool loop)
     {
         var operationId = ++_localMediaOperationId;
@@ -1611,16 +1639,15 @@ public partial class VideoWindow : Window
 
     private void PlayImage(string filePath)
     {
+        bool wasKaraokeVisible = KaraokeWebView.Visibility == Visibility.Visible;
         PauseKaraokeMedia();
         _karaokeHiddenForOverlay = false;
         KaraokeWebView.Visibility = Visibility.Collapsed;
-        Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
+        if (wasKaraokeVisible)
+            Helpers.WebView2Performance.TrimMemoryWorkingSet(KaraokeWebView.CoreWebView2, lowMemory: true);
         _isKaraokePlaying = false;
         IdlePanel.Visibility = Visibility.Collapsed;
-        Player.Stop();
-        Player.Source = null;
-        Player.Visibility = Visibility.Collapsed;
-        _isLocalMediaPlaying = false;
+        ResetLocalMediaPipeline();
 
         var next = ReferenceEquals(_visibleImage, ImageFront) ? ImageBack : ImageFront;
         var previous = _visibleImage;
