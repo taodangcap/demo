@@ -611,6 +611,19 @@
                                           Content="Cho phép điện thoại LAN (mặc định tắt — chỉ máy chủ điều khiển)"/>
                             </Grid>
 
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="140"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Tunnel Internet" Foreground="{StaticResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center" FontSize="13"/>
+                                <CheckBox Grid.Column="1" IsChecked="{Binding AutoStartKaraokeTunnel}"
+                                          IsEnabled="{Binding UseEmbeddedKaraokeServer}"
+                                          VerticalAlignment="Center"
+                                          Content="Tự mở Tunnel công khai (Cloudflare) khi chạy để điện thoại 4G/mạng khác truy cập"/>
+                            </Grid>
+
                             <Grid Margin="0,0,0,14">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="140"/>

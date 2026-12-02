@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
@@ -23,6 +25,8 @@ public interface ILocalKaraokeServer : IAsyncDisposable, IDisposable
     int Port { get; }
     string LocalBaseUrl { get; }
     string? LanBaseUrl { get; }
+    string OperatorKey { get; }
+    void SetOperatorKey(string? operatorKey);
     IReadOnlyList<string> GetAllLanBaseUrls();
     Task<bool> StartAsync(int preferredPort = 19191, bool allowLan = false, CancellationToken ct = default);
     Task StopAsync();
@@ -69,6 +73,7 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
     private bool _clientHydratedPersistedSnapshot;
     private long _persistedStateVersion;
     private JsonNode? _cachedWebSoundEffects;
+    private string _operatorKey = GenerateOperatorKey();
 
     public event EventHandler? PersistedKaraokeStateChanged;
     public event Action<JsonNode?>? WebSoundEffectsChanged;
@@ -78,6 +83,29 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
     public int Port => _port;
     public string LocalBaseUrl => _port > 0 ? $"http://127.0.0.1:{_port}" : string.Empty;
     public string? LanBaseUrl => _lanBaseUrl;
+    public string OperatorKey
+    {
+        get { lock (_persistedStateLock) return _operatorKey; }
+    }
+
+    public static string GenerateOperatorKey()
+        => Convert.ToBase64String(RandomNumberGenerator.GetBytes(18))
+            .Replace('+', '-')
+            .Replace('/', '_')
+            .TrimEnd('=');
+
+    public void SetOperatorKey(string? operatorKey)
+    {
+        var clean = string.IsNullOrWhiteSpace(operatorKey) ? GenerateOperatorKey() : operatorKey.Trim();
+        bool changed;
+        lock (_persistedStateLock)
+        {
+            changed = !string.Equals(_operatorKey, clean, StringComparison.Ordinal);
+            _operatorKey = clean;
+        }
+        if (changed)
+            _ = _hub.DowngradeRevokedOperatorPeersAsync(IsValidOperatorKey);
+    }
 
     public IReadOnlyList<string> GetAllLanBaseUrls()
         => _port > 0 ? DetectAllLanBaseUrls(_port) : Array.Empty<string>();
@@ -286,15 +314,67 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             ShowStandbyQr: cur?.ShowStandbyQr ?? true);
     }
 
-    private static bool IsLoopbackOperator(HttpContext ctx)
+    private static bool IsForcedGuestRequest(HttpContext ctx)
+        => string.Equals(ctx.Request.Query["guest"].FirstOrDefault(), "1", StringComparison.Ordinal);
+
+    private static bool HasForwardingProxyHeaders(HttpContext ctx)
     {
-        if (string.Equals(ctx.Request.Query["guest"].FirstOrDefault(), "1", StringComparison.Ordinal))
+        var headers = ctx.Request.Headers;
+        return headers.ContainsKey("CF-Connecting-IP")
+            || headers.ContainsKey("X-Forwarded-For")
+            || headers.ContainsKey("X-Forwarded-Host")
+            || headers.ContainsKey("X-Real-IP")
+            || headers.ContainsKey("Forwarded");
+    }
+
+    private static bool IsDirectLoopbackUnproxied(HttpContext ctx)
+    {
+        if (HasForwardingProxyHeaders(ctx))
             return false;
+
+        var host = ctx.Request.Host.Host?.Trim() ?? string.Empty;
+        if (host.Length > 0 &&
+            !string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(host, "::1", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(host, "[::1]", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
         var remoteIp = ctx.Connection.RemoteIpAddress;
         if (remoteIp is null) return true;
         if (IPAddress.IsLoopback(remoteIp)) return true;
         if (remoteIp.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(remoteIp.MapToIPv4())) return true;
         return false;
+    }
+
+    private bool IsValidOperatorKey(string? candidateKey)
+    {
+        var supplied = candidateKey?.Trim() ?? string.Empty;
+        if (supplied.Length == 0) return false;
+        var expected = OperatorKey;
+        if (expected.Length == 0) return false;
+
+        var a = SHA256.HashData(Encoding.UTF8.GetBytes(supplied));
+        var b = SHA256.HashData(Encoding.UTF8.GetBytes(expected));
+        return CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private bool IsRequestOperatorAuthorized(HttpContext ctx, string? suppliedAdminKey = null)
+    {
+        if (IsForcedGuestRequest(ctx))
+            return false;
+
+        var candidate = !string.IsNullOrWhiteSpace(suppliedAdminKey)
+            ? suppliedAdminKey
+            : ctx.Request.Query["adminKey"].FirstOrDefault()
+              ?? ctx.Request.Headers["x-operator-key"].FirstOrDefault();
+
+        if (IsValidOperatorKey(candidate))
+            return true;
+
+        return IsDirectLoopbackUnproxied(ctx);
     }
 
     public Task BroadcastGuestPolicyAsync() => _hub.BroadcastGuestPolicyAsync();
@@ -497,9 +577,25 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
                 return;
             }
 
-            var isLocalOp = IsLoopbackOperator(context);
+            var upgradeAdminKey = context.Request.Query["adminKey"].FirstOrDefault();
+            var forcedGuest = IsForcedGuestRequest(context);
+            var isDirectLocal = !forcedGuest && IsDirectLoopbackUnproxied(context);
+            var initialOp = IsRequestOperatorAuthorized(context, upgradeAdminKey);
+            bool ResolveWsOperator(string? joinAdminKey)
+            {
+                if (forcedGuest) return false;
+                var effectiveKey = string.IsNullOrWhiteSpace(joinAdminKey) ? upgradeAdminKey : joinAdminKey;
+                if (IsValidOperatorKey(effectiveKey)) return true;
+                return isDirectLocal;
+            }
+
             using var ws = await context.WebSockets.AcceptWebSocketAsync();
-            await _hub.HandleWebSocketAsync(ws, app.Lifetime.ApplicationStopping, isLocalOperator: isLocalOp);
+            await _hub.HandleWebSocketAsync(
+                ws,
+                app.Lifetime.ApplicationStopping,
+                isLocalOperator: initialOp,
+                resolveOperator: ResolveWsOperator,
+                isDirectLocal: isDirectLocal);
         });
 
         // ── Health & Network info ────────────────────────────────
@@ -513,14 +609,16 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
             lanUrl = _lanBaseUrl
         }, WebJsonOptions));
 
-        app.MapGet("/api/network/info", () => Results.Json(new
+        app.MapGet("/api/network/info", (HttpContext ctx) => Results.Json(new
         {
             isLocalServer = true,
             allowLan = _allowLanAccess,
             port = _port,
             localUrl = LocalBaseUrl,
             lanUrl = _allowLanAccess ? _lanBaseUrl : null,
-            lanUrls = _allowLanAccess ? DetectAllLanBaseUrls(_port) : Array.Empty<string>()
+            lanUrls = _allowLanAccess ? DetectAllLanBaseUrls(_port) : Array.Empty<string>(),
+            isOperator = IsRequestOperatorAuthorized(ctx),
+            isProxied = HasForwardingProxyHeaders(ctx)
         }, WebJsonOptions));
 
         // ── Stage TV idle screen customization ───────────────────
@@ -564,7 +662,7 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         app.MapGet("/api/stage/guest-policy", (HttpContext ctx) =>
         {
             var policy = BuildGuestPolicy();
-            var isOp = IsLoopbackOperator(ctx);
+            var isOp = IsRequestOperatorAuthorized(ctx);
             return Results.Json(new
             {
                 isOperator = isOp,
@@ -606,6 +704,9 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
 
         app.MapPost("/api/stage/persisted-state", async (HttpContext ctx) =>
         {
+            if (!IsRequestOperatorAuthorized(ctx))
+                return Results.Json(new { error = "guest_restricted", message = "Chỉ máy chủ hoặc link Full mới được lưu trạng thái hệ thống" }, WebJsonOptions, statusCode: 403);
+
             var body = await ReadJsonNodeAsync(ctx);
             if (body is not JsonObject obj)
                 return Results.Json(new { error = "Persisted state object required" }, WebJsonOptions, statusCode: 400);
@@ -719,13 +820,17 @@ public sealed class LocalKaraokeServer : ILocalKaraokeServer
         {
             var body = await ReadJsonObjectAsync(ctx);
             var headerPwd = ctx.Request.Headers["x-session-password"].FirstOrDefault();
-            var isLocalOp = IsLoopbackOperator(ctx);
+            var suppliedAdminKey = GetString(body, "adminKey")
+                ?? GetString(body?["data"] as JsonObject, "adminKey")
+                ?? ctx.Request.Headers["x-operator-key"].FirstOrDefault()
+                ?? ctx.Request.Query["adminKey"].FirstOrDefault();
+            var isOp = IsRequestOperatorAuthorized(ctx, suppliedAdminKey);
             var (status, payload) = await _hub.PostCommandAsync(
                 GetString(body, "token"),
                 GetString(body, "command") ?? GetString(body, "action"),
                 (body?["data"] ?? body?["payload"])?.DeepClone(),
                 GetString(body, "password") ?? headerPwd,
-                isLocalOperator: isLocalOp);
+                isLocalOperator: isOp);
             return Results.Json(payload, WebJsonOptions, statusCode: status);
         });
 

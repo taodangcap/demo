@@ -188,7 +188,9 @@ public sealed class KaraokeSessionHub : IDisposable
     {
         public required WebSocket Socket { get; init; }
         public string Role { get; init; } = "remote";
-        public bool IsLocalOperator { get; init; } = true;
+        public bool IsLocalOperator { get; set; } = true;
+        public bool IsDirectLocal { get; init; }
+        public string? OperatorKeyUsed { get; init; }
         public bool Authenticated { get; set; }
         public string? AuthenticatedPassword { get; set; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
@@ -561,6 +563,46 @@ public sealed class KaraokeSessionHub : IDisposable
         return (403, "guest_restricted", "Chế độ Khách chỉ cho phép tìm bài và thêm vào hàng chờ");
     }
 
+    public async Task DowngradeRevokedOperatorPeersAsync(Func<string?, bool> isOperatorKeyValid)
+    {
+        ArgumentNullException.ThrowIfNull(isOperatorKeyValid);
+        var policy = GetCurrentGuestPolicy();
+        var targets = new List<(WsPeer Peer, string EffectiveMode)>();
+        foreach (var entry in _sessions.Values)
+        {
+            lock (entry.SyncRoot)
+            {
+                var effectiveMode = GetEffectiveQueueModeLocked(entry, policy);
+                foreach (var peer in entry.Peers)
+                {
+                    if (peer.Socket.State != WebSocketState.Open || peer.IsDirectLocal || !peer.IsLocalOperator)
+                        continue;
+                    if (isOperatorKeyValid(peer.OperatorKeyUsed))
+                        continue;
+
+                    peer.IsLocalOperator = false;
+                    targets.Add((peer, effectiveMode));
+                }
+            }
+        }
+
+        foreach (var (peer, effectiveMode) in targets)
+        {
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "guest_policy_updated",
+                isOperator = false,
+                guestRestrictControls = policy.GuestRestrictControls,
+                maxQueuedPerGuest = policy.MaxQueuedPerGuest,
+                showUpNextBanner = policy.ShowUpNextBanner,
+                youtubePlaybackMode = policy.YouTubePlaybackMode,
+                queueMode = effectiveMode,
+                showStandbyQr = policy.ShowStandbyQr
+            }, JsonOptions);
+            await SendTextSafeAsync(peer.Socket, peer, payload);
+        }
+    }
+
     public async Task BroadcastGuestPolicyAsync()
     {
         var policy = GetCurrentGuestPolicy();
@@ -809,7 +851,12 @@ public sealed class KaraokeSessionHub : IDisposable
         }
     }
 
-    public async Task HandleWebSocketAsync(WebSocket ws, CancellationToken serverCt, bool isLocalOperator = true)
+    public async Task HandleWebSocketAsync(
+        WebSocket ws,
+        CancellationToken serverCt,
+        bool isLocalOperator = true,
+        Func<string?, bool>? resolveOperator = null,
+        bool isDirectLocal = false)
     {
         SessionEntry? joinedSession = null;
         WsPeer? selfPeer = null;
@@ -906,6 +953,8 @@ public sealed class KaraokeSessionHub : IDisposable
                         }
 
                         var joinPwd = (TryReadString(body, "password") ?? TryReadString(body, "pwd") ?? TryReadString(msg, "password") ?? TryReadString(msg, "pwd"))?.Trim() ?? string.Empty;
+                        var joinAdminKey = (TryReadString(body, "adminKey") ?? TryReadString(msg, "adminKey"))?.Trim();
+                        var peerIsOperator = resolveOperator is not null ? resolveOperator(joinAdminKey) : isLocalOperator;
 
                         // Detach previous session peer if re-joining cleanly on same socket
                         if (joinedSession is not null && selfPeer is not null)
@@ -949,7 +998,9 @@ public sealed class KaraokeSessionHub : IDisposable
                             {
                                 Socket = ws,
                                 Role = (role ?? "remote").Trim().ToLowerInvariant(),
-                                IsLocalOperator = isLocalOperator,
+                                IsLocalOperator = peerIsOperator,
+                                IsDirectLocal = isDirectLocal,
+                                OperatorKeyUsed = joinAdminKey,
                                 Authenticated = authenticated,
                                 AuthenticatedPassword = authPwd
                             };
@@ -984,7 +1035,7 @@ public sealed class KaraokeSessionHub : IDisposable
                             hasPlayer,
                             hasRemote,
                             clientCount,
-                            isOperator = isLocalOperator,
+                            isOperator = peerIsOperator,
                             guestRestrictControls = joinPolicy.GuestRestrictControls,
                             maxQueuedPerGuest = joinPolicy.MaxQueuedPerGuest,
                             showUpNextBanner = joinPolicy.ShowUpNextBanner,

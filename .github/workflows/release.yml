@@ -40,11 +40,20 @@ jobs:
             -p:PublishProfile=Properties\PublishProfiles\WindowsX64SingleFile.pubxml `
             -p:Version=${{ steps.version.outputs.value }}
 
+      - name: Bundle built-in Cloudflare Tunnel (cloudflared)
+        shell: pwsh
+        run: |
+          $toolsDir = "publish\win-x64\Tools"
+          New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+          $cfPath = Join-Path $toolsDir "cloudflared.exe"
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $cfPath -UseBasicParsing
+          if (!(Test-Path $cfPath) -or (Get-Item $cfPath).Length -lt 1000000) { throw "Failed to download cloudflared.exe" }
+
       - name: Verify publish output
         shell: pwsh
         run: |
           $publishDir = "publish\win-x64"
-          foreach ($file in @("ShowCuePlayer.exe", "bass.dll", "wwwroot\index.html")) {
+          foreach ($file in @("ShowCuePlayer.exe", "bass.dll", "wwwroot\index.html", "Tools\cloudflared.exe")) {
             $path = Join-Path $publishDir $file
             if (!(Test-Path $path)) { throw "Missing required file in publish output: $path" }
           }

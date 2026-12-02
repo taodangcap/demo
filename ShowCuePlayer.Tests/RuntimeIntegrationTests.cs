@@ -8,6 +8,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ShowCuePlayer.Tests;
@@ -652,6 +653,30 @@ public sealed class RuntimeIntegrationTests
                     allowLanAccess: true,
                     availableLanBaseUrls: new[] { "http://192.168.6.3:19191", "http://100.85.109.111:19191" });
                 Assert.IsNotNull(shareMultiIpWin);
+
+                var shareTunnelWin = new ShowCuePlayer.Views.KaraokeShareWindow(
+                    "https://demo-karaoke.trycloudflare.com/remote?session=MIXH88&guest=1&pwd=1234",
+                    "MIXH88",
+                    "1234",
+                    isLocalServer: true,
+                    localPort: 19191,
+                    allowLanAccess: false,
+                    availableLanBaseUrls: Array.Empty<string>(),
+                    shareOptions: new ShowCuePlayer.Views.KaraokeShareOptions
+                    {
+                        OperatorKey = "opKeySecret123",
+                        IsTunnelRunning = true,
+                        TunnelPublicUrl = "https://demo-karaoke.trycloudflare.com",
+                        TunnelStatusText = "Tunnel sẵn sàng",
+                        AutoStartTunnel = true,
+                        OnToggleTunnelAsync = enable => Task.FromResult(
+                            new ShowCuePlayer.Views.TunnelShareSnapshot(enable, false, enable ? "https://demo-karaoke.trycloudflare.com" : null, "ok"))
+                    });
+                Assert.IsTrue(shareTunnelWin.CurrentShareUrl.Contains("guest=1", StringComparison.Ordinal));
+                Assert.IsFalse(shareTunnelWin.CurrentShareUrl.Contains("adminKey", StringComparison.Ordinal));
+                shareTunnelWin.SetPermissionModeForTest(true);
+                Assert.IsTrue(shareTunnelWin.CurrentShareUrl.Contains("adminKey=opKeySecret123", StringComparison.Ordinal));
+                Assert.IsFalse(shareTunnelWin.CurrentShareUrl.Contains("guest=1", StringComparison.Ordinal));
 
                 var videoWin = new ShowCuePlayer.Views.VideoWindow();
                 Assert.IsNotNull(videoWin);
@@ -1889,6 +1914,138 @@ public sealed class RuntimeIntegrationTests
 
         if (staEx is not null)
             Assert.Fail($"STA VideoWindow fullscreen canvas test failed: {staEx}");
+    }
+
+    [TestMethod]
+    public async Task LocalKaraokeServer_FullVsGuestPermissionsAndTunnelProxyHeaders_AreEnforcedAsync()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"scp-auth-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        await File.WriteAllTextAsync(Path.Combine(tempRoot, "index.html"), "<html>ok</html>");
+        var effectsPath = Path.Combine(tempRoot, "effects.json");
+
+        var hub = new KaraokeSessionHub(NullLogger<KaraokeSessionHub>.Instance);
+        using var youtube = new YouTubeProxyService(NullLogger<YouTubeProxyService>.Instance);
+        await using var server = new LocalKaraokeServer(
+            NullLogger<LocalKaraokeServer>.Instance, hub, youtube, tempRoot, effectsPath);
+
+        try
+        {
+            Assert.IsTrue(await server.StartAsync(0, allowLan: false));
+            server.SetOperatorKey("op-secret-key-2026");
+            server.EnsureSessionRegistered("TUN88", "1234");
+
+            using var http = new System.Net.Http.HttpClient();
+
+            // 1. Proxied Tunnel request WITHOUT adminKey arrives at 127.0.0.1 with CF-Connecting-IP/X-Forwarded-For -> MUST be Guest (NOT loopback operator!)
+            using (var guestPolicyReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Get,
+                       $"{server.LocalBaseUrl}/api/stage/guest-policy"))
+            {
+                guestPolicyReq.Headers.TryAddWithoutValidation("CF-Connecting-IP", "203.0.113.5");
+                guestPolicyReq.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.5");
+                guestPolicyReq.Headers.Host = "demo-tunnel.trycloudflare.com";
+                var policyResp = await http.SendAsync(guestPolicyReq);
+                policyResp.EnsureSuccessStatusCode();
+                using var doc = System.Text.Json.JsonDocument.Parse(await policyResp.Content.ReadAsStringAsync());
+                Assert.IsFalse(doc.RootElement.GetProperty("isOperator").GetBoolean(),
+                    "Tunneled traffic without adminKey must never be treated as local operator.");
+            }
+
+            // Proxied Guest trying operator-only command (next) MUST get 403 guest_restricted
+            using (var guestCmdReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Post,
+                       $"{server.LocalBaseUrl}/api/remote/command"))
+            {
+                guestCmdReq.Headers.TryAddWithoutValidation("CF-Connecting-IP", "203.0.113.5");
+                guestCmdReq.Content = new System.Net.Http.StringContent(
+                    """{"token":"TUN88","command":"next","password":"1234","data":{}}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+                var guestCmdResp = await http.SendAsync(guestCmdReq);
+                Assert.AreEqual(System.Net.HttpStatusCode.Forbidden, guestCmdResp.StatusCode);
+            }
+
+            // Proxied Guest trying persisted host state overwrite MUST get 403
+            using (var guestPersistReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Post,
+                       $"{server.LocalBaseUrl}/api/stage/persisted-state"))
+            {
+                guestPersistReq.Headers.TryAddWithoutValidation("X-Forwarded-For", "203.0.113.5");
+                guestPersistReq.Content = new System.Net.Http.StringContent(
+                    """{"queue":[]}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+                var guestPersistResp = await http.SendAsync(guestPersistReq);
+                Assert.AreEqual(System.Net.HttpStatusCode.Forbidden, guestPersistResp.StatusCode);
+            }
+
+            // 2. Proxied Tunnel request WITH valid adminKey -> Full operator authorized
+            using (var fullPolicyReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Get,
+                       $"{server.LocalBaseUrl}/api/stage/guest-policy?adminKey=op-secret-key-2026"))
+            {
+                fullPolicyReq.Headers.TryAddWithoutValidation("CF-Connecting-IP", "203.0.113.5");
+                fullPolicyReq.Headers.Host = "demo-tunnel.trycloudflare.com";
+                var fullPolicyResp = await http.SendAsync(fullPolicyReq);
+                fullPolicyResp.EnsureSuccessStatusCode();
+                using var doc = System.Text.Json.JsonDocument.Parse(await fullPolicyResp.Content.ReadAsStringAsync());
+                Assert.IsTrue(doc.RootElement.GetProperty("isOperator").GetBoolean(),
+                    "Tunneled Full link with valid adminKey must resolve as operator.");
+            }
+
+            using (var fullCmdReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Post,
+                       $"{server.LocalBaseUrl}/api/remote/command"))
+            {
+                fullCmdReq.Headers.TryAddWithoutValidation("CF-Connecting-IP", "203.0.113.5");
+                fullCmdReq.Headers.TryAddWithoutValidation("x-operator-key", "op-secret-key-2026");
+                fullCmdReq.Content = new System.Net.Http.StringContent(
+                    """{"token":"TUN88","command":"next","password":"1234","data":{}}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+                var fullCmdResp = await http.SendAsync(fullCmdReq);
+                Assert.AreEqual(System.Net.HttpStatusCode.OK, fullCmdResp.StatusCode);
+            }
+
+            // 3. Explicit guest=1 overrides even when adminKey is also passed
+            using (var forcedGuestReq = new System.Net.Http.HttpRequestMessage(
+                       System.Net.Http.HttpMethod.Post,
+                       $"{server.LocalBaseUrl}/api/remote/command?guest=1"))
+            {
+                forcedGuestReq.Headers.TryAddWithoutValidation("x-operator-key", "op-secret-key-2026");
+                forcedGuestReq.Content = new System.Net.Http.StringContent(
+                    """{"token":"TUN88","command":"next","password":"1234","data":{}}""",
+                    System.Text.Encoding.UTF8,
+                    "application/json");
+                var forcedGuestResp = await http.SendAsync(forcedGuestReq);
+                Assert.AreEqual(System.Net.HttpStatusCode.Forbidden, forcedGuestResp.StatusCode);
+            }
+
+            // 4. WebSocket join via Full adminKey gets isOperator=true, and without adminKey (with CF header) gets isOperator=false
+            var wsUri = new Uri(server.LocalBaseUrl.Replace("http://", "ws://") + "/ws?adminKey=op-secret-key-2026");
+            using (var ws = new System.Net.WebSockets.ClientWebSocket())
+            {
+                ws.Options.SetRequestHeader("CF-Connecting-IP", "203.0.113.5");
+                await ws.ConnectAsync(wsUri, CancellationToken.None);
+                var joinBytes = System.Text.Encoding.UTF8.GetBytes("""{"type":"join","token":"TUN88","role":"remote","password":"1234","adminKey":"op-secret-key-2026"}""");
+                await ws.SendAsync(joinBytes, System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+
+                var recvBuf = new byte[4096];
+                var recv = await ws.ReceiveAsync(recvBuf, CancellationToken.None);
+                var joinedJson = System.Text.Encoding.UTF8.GetString(recvBuf, 0, recv.Count);
+                using var joinedDoc = System.Text.Json.JsonDocument.Parse(joinedJson);
+                Assert.AreEqual("joined", joinedDoc.RootElement.GetProperty("type").GetString());
+                Assert.IsTrue(joinedDoc.RootElement.GetProperty("isOperator").GetBoolean());
+                await ws.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+            }
+
+            await server.StopAsync();
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
     }
 
     private static void PumpCurrentDispatcher()

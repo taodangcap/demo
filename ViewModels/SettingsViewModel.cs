@@ -87,6 +87,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _useEmbeddedKaraokeServer;
     [ObservableProperty] private int _embeddedKaraokePort = 19191;
     [ObservableProperty] private bool _allowLanRemoteAccess;
+    [ObservableProperty] private bool _autoStartKaraokeTunnel;
     [ObservableProperty] private bool _guestModeRestrictControls = true;
     [ObservableProperty] private int _guestMaxQueuedSongs = 3;
     [ObservableProperty]
@@ -230,6 +231,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             UseEmbeddedKaraokeServer = s.UseEmbeddedKaraokeServer;
             EmbeddedKaraokePort = s.EmbeddedKaraokePort;
             AllowLanRemoteAccess = s.AllowLanRemoteAccess;
+            AutoStartKaraokeTunnel = s.AutoStartKaraokeTunnel;
             GuestModeRestrictControls = s.GuestModeRestrictControls;
             GuestMaxQueuedSongs = s.GuestMaxQueuedSongs is 0 or 2 or 3 or 5 or 10 ? s.GuestMaxQueuedSongs : 3;
             QueueMode = KaraokeSessionHub.NormalizeQueueMode(s.QueueMode);
@@ -689,6 +691,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         s.EmbeddedKaraokePort = Math.Clamp(EmbeddedKaraokePort, 1024, 65535);
         EmbeddedKaraokePort = s.EmbeddedKaraokePort;
         s.AllowLanRemoteAccess = AllowLanRemoteAccess;
+        s.AutoStartKaraokeTunnel = AutoStartKaraokeTunnel;
         s.GuestModeRestrictControls = GuestModeRestrictControls;
         s.GuestMaxQueuedSongs = Math.Clamp(GuestMaxQueuedSongs, 0, 20);
         s.QueueMode = KaraokeSessionHub.NormalizeQueueMode(QueueMode);

@@ -16,6 +16,8 @@ public sealed partial class MainViewModel
     [ObservableProperty] private string _karaokeRemoteUrl = "http://127.0.0.1:19191/remote?session=";
     /// <summary>LAN-reachable guest remote URL when embedded server is active.</summary>
     [ObservableProperty] private string _karaokeShareUrl = string.Empty;
+    /// <summary>Full operator remote share URL (includes secret adminKey).</summary>
+    [ObservableProperty] private string _karaokeFullShareUrl = string.Empty;
     private readonly SemaphoreSlim _embeddedServerGate = new(1, 1);
     private int _lastAppliedEmbeddedPort = 19191;
     private bool _lastAppliedAllowLan;
@@ -26,6 +28,11 @@ public sealed partial class MainViewModel
 
     public bool AllowLanRemoteAccess => Settings.Current.AllowLanRemoteAccess;
     public bool IsLanServerListening => _localServer.IsRunning && _localServer.AllowLanAccess;
+    public bool IsTunnelRunning => _tunnel?.IsRunning == true;
+    public bool IsTunnelStarting => _tunnel?.IsStarting == true;
+    public string? KaraokeTunnelPublicUrl => _tunnel?.PublicUrl;
+    public string TunnelStatusText => _tunnel?.StatusText ?? "Tunnel đang tắt";
+    public bool IsRemoteAccessEnabled => AllowLanRemoteAccess || IsTunnelRunning;
     public IReadOnlyList<string> AvailableLanBaseUrls => _localServer.GetAllLanBaseUrls();
     public string ConnectedRemoteBadgeText => ConnectedRemoteCount > 0
         ? $"📱 {ConnectedRemoteCount} thiết bị"
@@ -34,9 +41,11 @@ public sealed partial class MainViewModel
     public int EmbeddedServerPort => _localServer.Port;
     public bool IsKaraokePlayerConnected => !_localServer.IsRunning || _localServer.HasAuthenticatedPlayer(KaraokeSessionId);
     public string EmbeddedServerBadgeText => _localServer.IsRunning
-        ? (_localServer.AllowLanAccess
-            ? $"LAN :{_localServer.Port}"
-            : $"🔒 MÁY CHỦ :{_localServer.Port}")
+        ? (IsTunnelRunning
+            ? (_localServer.AllowLanAccess ? "🌐 TUNNEL + LAN" : "🌐 TUNNEL")
+            : (_localServer.AllowLanAccess
+                ? $"LAN :{_localServer.Port}"
+                : $"🔒 MÁY CHỦ :{_localServer.Port}"))
         : "huy.sale";
 
     /// <summary>Màn chiếu karaoke (secondary) đang bật.</summary>
@@ -109,6 +118,93 @@ public sealed partial class MainViewModel
         dispatcher.BeginInvoke(() => KaraokePlaybackCommandDispatched?.Invoke(command, videoTitle));
     }
 
+    private void OnKaraokeTunnelStateChanged(object? sender, EventArgs e)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        void Notify()
+        {
+            OnPropertyChanged(nameof(IsTunnelRunning));
+            OnPropertyChanged(nameof(IsTunnelStarting));
+            OnPropertyChanged(nameof(KaraokeTunnelPublicUrl));
+            OnPropertyChanged(nameof(TunnelStatusText));
+            OnPropertyChanged(nameof(IsRemoteAccessEnabled));
+            OnPropertyChanged(nameof(EmbeddedServerBadgeText));
+            RebuildKaraokeUrls();
+        }
+
+        if (dispatcher is null || dispatcher.CheckAccess())
+            Notify();
+        else if (!dispatcher.HasShutdownStarted)
+            dispatcher.BeginInvoke(Notify);
+    }
+
+    public string EnsureKaraokeOperatorKey()
+    {
+        var key = Settings.Current.KaraokeOperatorKey?.Trim() ?? string.Empty;
+        if (key.Length < 12)
+        {
+            key = LocalKaraokeServer.GenerateOperatorKey();
+            Settings.Current.KaraokeOperatorKey = key;
+            if (_isInitialized && !_suppressProjectAutoSave)
+            {
+                _ = Settings.SaveAsync();
+                ScheduleProjectAutoSave();
+            }
+        }
+        _localServer.SetOperatorKey(key);
+        return key;
+    }
+
+    public string RegenerateKaraokeOperatorKey()
+    {
+        var nextKey = LocalKaraokeServer.GenerateOperatorKey();
+        Settings.Current.KaraokeOperatorKey = nextKey;
+        _localServer.SetOperatorKey(nextKey);
+        _ = Settings.SaveAsync();
+        ScheduleProjectAutoSave();
+        RebuildKaraokeUrls();
+        StatusMessage = "🔄 Đã tạo lại mã bảo mật Link FULL mới (link cũ đã thu hồi)";
+        return nextKey;
+    }
+
+    public async Task<string?> StartKaraokeTunnelAsync()
+    {
+        if (_tunnel is null) return null;
+        if (!_localServer.IsRunning)
+        {
+            var port = Math.Clamp(Settings.Current.EmbeddedKaraokePort, 1024, 65535);
+            await _localServer.StartAsync(port, Settings.Current.AllowLanRemoteAccess);
+            OnPropertyChanged(nameof(IsEmbeddedServerRunning));
+            OnPropertyChanged(nameof(EmbeddedServerPort));
+        }
+
+        EnsureKaraokeOperatorKey();
+        var publicUrl = await _tunnel.StartAsync(_localServer.Port);
+        RebuildKaraokeUrls(commitToHub: true);
+        RefreshKaraokeStatusUi();
+        if (!string.IsNullOrWhiteSpace(publicUrl))
+            StatusMessage = $"🌐 Tunnel sẵn sàng: {publicUrl}";
+        else if (!string.IsNullOrWhiteSpace(_tunnel.LastError))
+            StatusMessage = $"⚠ Không mở được Tunnel: {_tunnel.LastError}";
+        return publicUrl;
+    }
+
+    public async Task StopKaraokeTunnelAsync()
+    {
+        if (_tunnel is null) return;
+        await _tunnel.StopAsync();
+        RebuildKaraokeUrls();
+        RefreshKaraokeStatusUi();
+        StatusMessage = "⏹ Đã tắt Tunnel Internet";
+    }
+
+    public async Task SetAutoStartKaraokeTunnelAsync(bool enabled)
+    {
+        Settings.Current.AutoStartKaraokeTunnel = enabled;
+        await Settings.SaveAsync();
+        ScheduleProjectAutoSave();
+    }
+
     /// <summary>Live-toggle LAN remote access, persist settings, and await Kestrel rebind before returning.</summary>
     public async Task<bool> SetAllowLanRemoteAccessAsync(bool allowLan)
     {
@@ -117,6 +213,7 @@ public sealed partial class MainViewModel
         await ApplyEmbeddedServerSettingAsync(Settings.Current);
         OnPropertyChanged(nameof(AllowLanRemoteAccess));
         OnPropertyChanged(nameof(IsLanServerListening));
+        OnPropertyChanged(nameof(IsRemoteAccessEnabled));
         OnPropertyChanged(nameof(AvailableLanBaseUrls));
         OnPropertyChanged(nameof(EmbeddedServerBadgeText));
         return _localServer.IsRunning && _localServer.AllowLanAccess == allowLan;
@@ -146,17 +243,33 @@ public sealed partial class MainViewModel
             }
             else if (!s.UseEmbeddedKaraokeServer && _localServer.IsRunning)
             {
+                if (_tunnel?.IsRunning == true)
+                    await _tunnel.StopAsync();
                 await _localServer.StopAsync();
                 changed = true;
             }
             else if (s.UseEmbeddedKaraokeServer && _localServer.IsRunning &&
                      (requestedPort != _lastAppliedEmbeddedPort || requestedAllowLan != _lastAppliedAllowLan))
             {
+                bool portChanged = requestedPort != _lastAppliedEmbeddedPort;
+                bool wasTunnelRunning = _tunnel?.IsRunning == true;
                 await _localServer.StopAsync();
                 await _localServer.StartAsync(requestedPort, requestedAllowLan);
                 _lastAppliedEmbeddedPort = requestedPort;
                 _lastAppliedAllowLan = requestedAllowLan;
                 changed = true;
+                if (portChanged && wasTunnelRunning && _tunnel is not null)
+                    _ = _tunnel.StartAsync(_localServer.Port);
+            }
+
+            if (s.UseEmbeddedKaraokeServer && _localServer.IsRunning && s.AutoStartKaraokeTunnel &&
+                _tunnel is { IsRunning: false, IsStarting: false })
+            {
+                _ = _tunnel.StartAsync(_localServer.Port);
+            }
+            else if (!s.AutoStartKaraokeTunnel && changed && !_localServer.AllowLanAccess && _tunnel?.IsRunning == true)
+            {
+                // Keep manual tunnel running unless embedded server itself stopped.
             }
 
             if (changed)
@@ -165,6 +278,7 @@ public sealed partial class MainViewModel
                 OnPropertyChanged(nameof(EmbeddedServerPort));
                 OnPropertyChanged(nameof(AllowLanRemoteAccess));
                 OnPropertyChanged(nameof(IsLanServerListening));
+                OnPropertyChanged(nameof(IsRemoteAccessEnabled));
                 OnPropertyChanged(nameof(AvailableLanBaseUrls));
                 OnPropertyChanged(nameof(EmbeddedServerBadgeText));
                 RebuildKaraokeUrls(commitToHub: true);
@@ -302,28 +416,67 @@ public sealed partial class MainViewModel
             KaraokePlayerUrl = AppendOrReplaceQuery(KaraokePlayerUrl, "pwd", pwd);
         }
 
-        // Always build a clean guest share URL (never leak operator flags ?op=1&ui=pc to guest phones)
+        var operatorKey = EnsureKaraokeOperatorKey();
+
+        // Build clean Guest & Full share URLs using one shared builder
         if (useLocal && !string.IsNullOrEmpty(session))
         {
             if (commitToHub)
                 _localServer.EnsureSessionRegistered(session, pwd);
-            var lanHost = string.IsNullOrWhiteSpace(_localServer.LanBaseUrl)
-                ? _localServer.LocalBaseUrl
-                : _localServer.LanBaseUrl;
-            var shareUrl = AppendOrReplaceQuery($"{lanHost}/remote", "session", session);
-            if (!string.IsNullOrEmpty(pwd))
-                shareUrl = AppendOrReplaceQuery(shareUrl, "pwd", pwd);
-            KaraokeShareUrl = shareUrl;
+            var preferTunnel = IsTunnelRunning && !string.IsNullOrWhiteSpace(KaraokeTunnelPublicUrl);
+            var lanHost = preferTunnel
+                ? KaraokeTunnelPublicUrl!
+                : (string.IsNullOrWhiteSpace(_localServer.LanBaseUrl)
+                    ? _localServer.LocalBaseUrl
+                    : _localServer.LanBaseUrl);
+            KaraokeShareUrl = BuildShareUrl(lanHost, session, pwd, embedPin: true, isFullPermission: false, operatorKey: null);
+            KaraokeFullShareUrl = BuildShareUrl(lanHost, session, pwd, embedPin: true, isFullPermission: true, operatorKey: operatorKey);
             ConnectedRemoteCount = _localServer.GetRemoteClientCount(session);
         }
         else
         {
-            var guestUrl = AppendOrReplaceQuery(remoteBase, "session", session);
-            if (!string.IsNullOrEmpty(pwd))
-                guestUrl = AppendOrReplaceQuery(guestUrl, "pwd", pwd);
-            KaraokeShareUrl = guestUrl;
+            var baseHost = StripRemotePath(remoteBase);
+            KaraokeShareUrl = BuildShareUrl(baseHost, session, pwd, embedPin: true, isFullPermission: false, operatorKey: null);
+            KaraokeFullShareUrl = BuildShareUrl(baseHost, session, pwd, embedPin: true, isFullPermission: true, operatorKey: operatorKey);
             ConnectedRemoteCount = 0;
         }
+    }
+
+    private static string StripRemotePath(string remoteUrl)
+    {
+        if (Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri))
+            return uri.GetLeftPart(UriPartial.Authority);
+        return remoteUrl;
+    }
+
+    internal static string BuildShareUrl(
+        string baseUrl,
+        string sessionId,
+        string? pinCode,
+        bool embedPin,
+        bool isFullPermission,
+        string? operatorKey)
+    {
+        var cleanBase = (baseUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (cleanBase.EndsWith("/remote", StringComparison.OrdinalIgnoreCase))
+            cleanBase = cleanBase[..^7];
+
+        var url = AppendOrReplaceQuery($"{cleanBase}/remote", "session", sessionId?.Trim() ?? string.Empty);
+        url = StripQueryParams(url, "guest", "op", "operator", "adminKey", "opKey", "pwd", "pin");
+        if (isFullPermission && !string.IsNullOrWhiteSpace(operatorKey))
+        {
+            url = AppendOrReplaceQuery(url, "op", "1");
+            url = AppendOrReplaceQuery(url, "adminKey", operatorKey.Trim());
+        }
+        else
+        {
+            url = AppendOrReplaceQuery(url, "guest", "1");
+        }
+
+        if (embedPin && !string.IsNullOrWhiteSpace(pinCode))
+            url = AppendOrReplaceQuery(url, "pwd", pinCode.Trim());
+
+        return url;
     }
 
     /// <summary>

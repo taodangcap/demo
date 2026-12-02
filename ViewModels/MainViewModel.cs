@@ -29,6 +29,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly IPreloadManager _preload;
     private readonly ICrossfadeEngine _crossfade;
     private readonly ILocalKaraokeServer _localServer;
+    private readonly IKaraokeTunnelService? _tunnel;
     private readonly System.Windows.Threading.DispatcherTimer _autoSaveTimer;
     private readonly System.Windows.Threading.DispatcherTimer _nowNextTimer;
     private readonly SemaphoreSlim _importGate = new(1, 1);
@@ -114,7 +115,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         IVideoPlayerService videoPlayer,
         IPreloadManager preload,
         ICrossfadeEngine crossfade,
-        ILocalKaraokeServer localServer)
+        ILocalKaraokeServer localServer,
+        IKaraokeTunnelService? tunnelService = null)
     {
         _services = services;
         _audio = audio;
@@ -127,6 +129,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _preload = preload;
         _crossfade = crossfade;
         _localServer = localServer;
+        _tunnel = tunnelService;
 
         _hotkeys.HotkeyPressed += OnHotkeyPressed;
 
@@ -148,6 +151,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _localServer.PlaybackCommandDispatched += OnLocalServerPlaybackCommandDispatched;
         _localServer.PersistedKaraokeStateChanged += OnLocalServerPersistedStateChanged;
         _localServer.WebSoundEffectsChanged += OnLocalServerWebSoundEffectsChanged;
+        if (_tunnel is not null)
+            _tunnel.StateChanged += OnKaraokeTunnelStateChanged;
         Playlists.CollectionChanged += OnPlaylistsCollectionChanged;
         Settings.SettingsChanged += OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -1532,6 +1537,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (!isStartupRestore)
             {
+                EnsureKaraokeOperatorKey();
+                RebuildKaraokeUrls(commitToHub: true);
                 SyncSoundEffectsFromSettings();
                 ProjectRestoredToHost?.Invoke(this, EventArgs.Empty);
             }
@@ -1710,6 +1717,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _localServer.PlaybackCommandDispatched -= OnLocalServerPlaybackCommandDispatched;
         _localServer.PersistedKaraokeStateChanged -= OnLocalServerPersistedStateChanged;
         _localServer.WebSoundEffectsChanged -= OnLocalServerWebSoundEffectsChanged;
+        if (_tunnel is not null)
+            _tunnel.StateChanged -= OnKaraokeTunnelStateChanged;
         Playlists.CollectionChanged -= OnPlaylistsCollectionChanged;
         Settings.SettingsChanged -= OnSettingsServiceChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;

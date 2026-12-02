@@ -69,9 +69,14 @@ public partial class App : Application
         if (settings.Current.UseEmbeddedKaraokeServer)
         {
             var localServer = _host.Services.GetRequiredService<ILocalKaraokeServer>();
-            await localServer.StartAsync(
+            var started = await localServer.StartAsync(
                 settings.Current.EmbeddedKaraokePort,
                 settings.Current.AllowLanRemoteAccess);
+            if (started && settings.Current.AutoStartKaraokeTunnel)
+            {
+                var tunnel = _host.Services.GetRequiredService<IKaraokeTunnelService>();
+                _ = tunnel.StartAsync(localServer.Port);
+            }
         }
 
         // Pre-warm shared WebView2 output environment while MainWindow initializes
@@ -100,6 +105,7 @@ public partial class App : Application
         services.AddSingleton<KaraokeSessionHub>();
         services.AddSingleton<YouTubeProxyService>();
         services.AddSingleton<ILocalKaraokeServer, LocalKaraokeServer>();
+        services.AddSingleton<IKaraokeTunnelService, KaraokeTunnelService>();
         services.AddSingleton<IMetadataService, MetadataService>();
         services.AddSingleton<IImportService, ImportService>();
         services.AddSingleton<IHotkeyService, HotkeyService>();
@@ -140,6 +146,14 @@ public partial class App : Application
             {
                 Task.Run(async () =>
                 {
+                    try
+                    {
+                        var tunnel = host.Services.GetService<IKaraokeTunnelService>();
+                        if (tunnel is not null)
+                            await tunnel.StopAsync().ConfigureAwait(false);
+                    }
+                    catch { /* ignore shutdown errors */ }
+
                     try
                     {
                         var localServer = host.Services.GetService<ILocalKaraokeServer>();

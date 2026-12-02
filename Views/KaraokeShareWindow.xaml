@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Kết nối điện thoại — 7zyx Media"
-        Width="472" SizeToContent="Height" MaxHeight="740"
+        Width="496" SizeToContent="Height" MaxHeight="820"
         ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner"
         Background="{StaticResource BgBaseBrush}"
@@ -29,7 +29,7 @@
                     MouseDown="TitleBar_MouseDown">
                 <Grid Margin="14,0">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="📱  ĐIỀU KHIỂN BẰNG ĐIỆN THOẠI (LAN / QR)"
+                        <TextBlock Text="📱  CHIA SẺ LINK &amp; QR (KHÁCH / FULL / TUNNEL)"
                                    FontSize="12" FontWeight="Bold"
                                    Foreground="{StaticResource TextPrimaryBrush}"/>
                     </StackPanel>
@@ -41,107 +41,174 @@
             </Border>
 
             <!-- Content -->
-            <StackPanel Grid.Row="1" Margin="20,14">
-                <!-- Server Mode Banner + 1-click LAN Toggle -->
-                <Border x:Name="ServerStatusBadge" Background="#123124" BorderBrush="#236647"
-                        BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,12">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ServerStatusText" Text="API nội bộ đang chạy"
-                                   Foreground="#7CF2B2" FontSize="11" FontWeight="SemiBold"
-                                   VerticalAlignment="Center" TextWrapping="Wrap"/>
-                        <Button x:Name="BtnToggleLanQuick" Grid.Column="1" Content="🔒 Khóa lại"
-                                Height="26" Padding="10,0" Margin="8,0,0,0" FontSize="10"
-                                Style="{StaticResource FlatButtonStyle}"
-                                Click="BtnToggleLan_Click" Visibility="Collapsed"/>
-                    </Grid>
-                </Border>
-
-                <!-- Locked panel (shown when server is loopback-only 127.0.0.1) -->
-                <Border x:Name="LanLockedPanel" Visibility="Collapsed"
-                        Background="#1A1612" BorderBrush="#5C441D" BorderThickness="1"
-                        CornerRadius="10" Padding="16,18" Margin="0,0,0,12">
-                    <StackPanel HorizontalAlignment="Center">
-                        <TextBlock Text="🔒 ĐANG KHÓA CHỈ MÁY CHỦ (127.0.0.1)"
-                                   Foreground="#FFD54F" FontSize="13" FontWeight="Bold"
-                                   HorizontalAlignment="Center" TextAlignment="Center"/>
-                        <TextBlock Text="Điện thoại sẽ không truy cập được khi chế độ chỉ máy chủ đang bật.&#x0a;Bấm nút bên dưới để mở cổng LAN cho điện thoại của bạn (có bảo vệ mã PIN)."
-                                   Foreground="#C7B99D" FontSize="11" TextWrapping="Wrap"
-                                   TextAlignment="Center" Margin="0,8,0,14"/>
-                        <Button x:Name="BtnEnableLanNow" Content="🔓 Bật kết nối điện thoại LAN &amp; tạo mã QR"
-                                Height="36" Padding="16,0" FontWeight="Bold"
-                                Style="{StaticResource AccentButtonStyle}"
-                                Click="BtnToggleLan_Click"/>
-                    </StackPanel>
-                </Border>
-
-                <!-- Active QR & Network panel -->
-                <StackPanel x:Name="QrContentPanel">
-                    <!-- QR Box -->
-                    <Border Background="White" CornerRadius="10" Padding="10"
-                            HorizontalAlignment="Center" Width="236" Height="236" Margin="0,0,0,12">
-                        <Image x:Name="QrImage" Stretch="Uniform"
-                               RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="18,12">
+                    <!-- LAN Status Banner + 1-click LAN Toggle -->
+                    <Border x:Name="ServerStatusBadge" Background="#123124" BorderBrush="#236647"
+                            BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ServerStatusText" Text="API nội bộ đang chạy"
+                                       Foreground="#7CF2B2" FontSize="11" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button x:Name="BtnToggleLanQuick" Grid.Column="1" Content="🔒 Khóa LAN"
+                                    Height="26" Padding="10,0" Margin="8,0,0,0" FontSize="10"
+                                    Style="{StaticResource FlatButtonStyle}"
+                                    Click="BtnToggleLan_Click" Visibility="Collapsed"/>
+                        </Grid>
                     </Border>
 
-                    <!-- IP Adapter Selector (only shown when multiple LAN/Tailscale IPs exist) -->
-                    <Grid x:Name="LanIpSelectorRow" Visibility="Collapsed" Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="92"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="CHỌN MẠNG" Foreground="#838E98" FontSize="9" FontWeight="Bold"
-                                   VerticalAlignment="Center"/>
-                        <ComboBox x:Name="LanIpCombo" Grid.Column="1" Height="28"
-                                  Style="{StaticResource DarkComboBoxStyle}"
-                                  SelectionChanged="LanIpCombo_SelectionChanged"
-                                  ToolTip="Chọn đúng địa chỉ mạng cùng Wi-Fi/Router với điện thoại"/>
-                    </Grid>
+                    <!-- Built-in Internet Tunnel Banner + 1-click Toggle -->
+                    <Border x:Name="TunnelStatusCard" Background="#131D2A" BorderBrush="#29486B"
+                            BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBlock Text="🌐 TUNNEL INTERNET (KHÁC MẠNG / 4G / 5G)"
+                                               Foreground="#93C5FD" FontSize="9.5" FontWeight="Bold"/>
+                                    <TextBlock x:Name="TunnelStatusText" Text="Đang tắt · chỉ dùng cùng Wi-Fi LAN"
+                                               Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <Button x:Name="BtnToggleTunnel" Grid.Column="1" Content="🌐 Bật Tunnel"
+                                        Height="28" Padding="11,0" Margin="8,0,0,0" FontSize="10.5"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Click="BtnToggleTunnel_Click"
+                                        ToolTip="Tạo đường dẫn HTTPS công khai qua Cloudflare Tunnel để điện thoại 4G/mạng khác truy cập ngay"/>
+                            </Grid>
+                            <CheckBox x:Name="ChkAutoStartTunnel" Grid.Row="1" Margin="0,6,0,0"
+                                      Content="Tự bật Tunnel sẵn mỗi lần mở ứng dụng"
+                                      Foreground="#9FB3C8" FontSize="10.5"
+                                      Checked="ChkAutoStartTunnel_Changed" Unchecked="ChkAutoStartTunnel_Changed"/>
+                        </Grid>
+                    </Border>
 
-                    <!-- Room & PIN -->
-                    <Grid Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="10"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Background="#1A1F24" BorderBrush="#343C43"
-                                BorderThickness="1" CornerRadius="6" Padding="10,6">
-                            <StackPanel>
-                                <TextBlock Text="MÃ PHÒNG" Foreground="#838E98" FontSize="9" FontWeight="Bold"/>
-                                <TextBlock x:Name="SessionCodeText" Text="MIXH88" Foreground="#FFFFFF"
-                                           FontSize="15" FontWeight="Bold" FontFamily="Consolas" Margin="0,1,0,0"/>
-                            </StackPanel>
+                    <!-- Locked panel (shown only when BOTH LAN and Tunnel are off) -->
+                    <Border x:Name="LanLockedPanel" Visibility="Collapsed"
+                            Background="#1A1612" BorderBrush="#5C441D" BorderThickness="1"
+                            CornerRadius="10" Padding="16,18" Margin="0,0,0,12">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="🔒 ĐANG KHÓA CHỈ MÁY CHỦ (127.0.0.1)"
+                                       Foreground="#FFD54F" FontSize="13" FontWeight="Bold"
+                                       HorizontalAlignment="Center" TextAlignment="Center"/>
+                            <TextBlock Text="Bật kết nối LAN (cùng Wi-Fi) hoặc bật Tunnel Internet (dùng cho mọi mạng / 4G) để tạo mã QR và đường dẫn điều khiển."
+                                       Foreground="#C7B99D" FontSize="11" TextWrapping="Wrap"
+                                       TextAlignment="Center" Margin="0,8,0,14"/>
+                            <WrapPanel HorizontalAlignment="Center">
+                                <Button x:Name="BtnEnableLanNow" Content="🔓 Bật LAN (Cùng Wi-Fi)"
+                                        Height="36" Padding="14,0" Margin="0,0,8,6" FontWeight="Bold"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Click="BtnToggleLan_Click"/>
+                                <Button x:Name="BtnEnableTunnelNow" Content="🌐 Bật Tunnel Internet"
+                                        Height="36" Padding="14,0" Margin="0,0,0,6" FontWeight="Bold"
+                                        Style="{StaticResource FlatButtonStyle}"
+                                        Click="BtnToggleTunnel_Click"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Active QR & Network panel -->
+                    <StackPanel x:Name="QrContentPanel">
+                        <!-- Permission Mode Switcher: Guest vs Full Control -->
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="8"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="BtnModeGuest" Grid.Column="0" Height="34" Padding="8,0"
+                                    Content="👤 Quyền KHÁCH (Chọn bài)" FontSize="11" FontWeight="Bold"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Click="BtnModeGuest_Click"
+                                    ToolTip="Khách chỉ được tìm bài, thêm vào hàng chờ và hủy bài do chính mình đặt"/>
+                            <Button x:Name="BtnModeFull" Grid.Column="2" Height="34" Padding="8,0"
+                                    Content="👑 Quyền FULL (Điều khiển)" FontSize="11" FontWeight="Bold"
+                                    Style="{StaticResource FlatButtonStyle}"
+                                    Click="BtnModeFull_Click"
+                                    ToolTip="Toàn quyền Phát/Dừng, Next, Tua, Âm lượng, Trộn bài, Xóa bài và Chế độ phòng"/>
+                            <Button x:Name="BtnRegenerateFullKey" Grid.Column="3" Height="34" Padding="10,0"
+                                    Margin="6,0,0,0" Content="↻ Đổi mã" FontSize="10.5"
+                                    Style="{StaticResource FlatButtonStyle}"
+                                    Click="BtnRegenerateFullKey_Click" Visibility="Collapsed"
+                                    ToolTip="Tạo mã bí mật mới cho link Full để thu hồi link Full đã chia sẻ trước đó"/>
+                        </Grid>
+
+                        <!-- QR Box -->
+                        <Border Background="White" CornerRadius="10" Padding="9"
+                                HorizontalAlignment="Center" Width="212" Height="212" Margin="0,0,0,10">
+                            <Image x:Name="QrImage" Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                         </Border>
-                        <Border Grid.Column="2" Background="#1A1F24" BorderBrush="#343C43"
-                                BorderThickness="1" CornerRadius="6" Padding="10,6">
-                            <StackPanel>
-                                <TextBlock Text="MÃ PIN" Foreground="#FFB300" FontSize="9" FontWeight="Bold"/>
-                                <TextBlock x:Name="PinCodeText" Text="1234" Foreground="#FFD54F"
-                                           FontSize="15" FontWeight="Bold" FontFamily="Consolas" Margin="0,1,0,0"/>
-                            </StackPanel>
-                        </Border>
-                    </Grid>
 
-                    <!-- Include PIN toggle -->
-                    <CheckBox x:Name="ChkEmbedPin" Content="Gắn sẵn mã PIN vào mã QR (quét là điều khiển ngay)"
-                              IsChecked="True" Foreground="#C8D1DA" FontSize="11" Margin="0,0,0,8"
-                              Checked="ChkEmbedPin_Changed" Unchecked="ChkEmbedPin_Changed"/>
+                        <!-- Network / Tunnel Adapter Selector -->
+                        <Grid x:Name="LanIpSelectorRow" Visibility="Collapsed" Margin="0,0,0,9">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="96"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="KÊNH MẠNG" Foreground="#838E98" FontSize="9" FontWeight="Bold"
+                                       VerticalAlignment="Center"/>
+                            <ComboBox x:Name="LanIpCombo" Grid.Column="1" Height="28"
+                                      Style="{StaticResource DarkComboBoxStyle}"
+                                      DisplayMemberPath="Label"
+                                      SelectionChanged="LanIpCombo_SelectionChanged"
+                                      ToolTip="Chọn Tunnel Internet (4G/khác mạng) hoặc đúng IP Wi-Fi LAN"/>
+                        </Grid>
 
-                    <!-- URL box -->
-                    <TextBlock Text="ĐƯỜNG DẪN REMOTE (CÙNG MẠNG WI-FI / LAN)" Foreground="#838E98"
-                               FontSize="9" FontWeight="Bold" Margin="0,0,0,4"/>
-                    <TextBox x:Name="ShareUrlBox" IsReadOnly="True" Height="32"
-                             Style="{StaticResource AppTextBoxStyle}" FontSize="11"
-                             FontFamily="Consolas" VerticalContentAlignment="Center"/>
-                    <TextBlock x:Name="HintText"
-                               Text="Mở camera điện thoại quét mã QR trên (cùng Wi-Fi/Router với máy tính). Nếu điện thoại không tải được, bấm nút Mở Firewall bên dưới."
-                               Foreground="#97A1AB" FontSize="11" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                        <!-- Room & PIN -->
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Background="#1A1F24" BorderBrush="#343C43"
+                                    BorderThickness="1" CornerRadius="6" Padding="10,6">
+                                <StackPanel>
+                                    <TextBlock Text="MÃ PHÒNG" Foreground="#838E98" FontSize="9" FontWeight="Bold"/>
+                                    <TextBlock x:Name="SessionCodeText" Text="MIXH88" Foreground="#FFFFFF"
+                                               FontSize="15" FontWeight="Bold" FontFamily="Consolas" Margin="0,1,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Column="2" Background="#1A1F24" BorderBrush="#343C43"
+                                    BorderThickness="1" CornerRadius="6" Padding="10,6">
+                                <StackPanel>
+                                    <TextBlock Text="MÃ PIN" Foreground="#FFB300" FontSize="9" FontWeight="Bold"/>
+                                    <TextBlock x:Name="PinCodeText" Text="1234" Foreground="#FFD54F"
+                                               FontSize="15" FontWeight="Bold" FontFamily="Consolas" Margin="0,1,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Include PIN toggle -->
+                        <CheckBox x:Name="ChkEmbedPin" Content="Gắn sẵn mã PIN vào mã QR (quét là vào ngay)"
+                                  IsChecked="True" Foreground="#C8D1DA" FontSize="11" Margin="0,0,0,8"
+                                  Checked="ChkEmbedPin_Changed" Unchecked="ChkEmbedPin_Changed"/>
+
+                        <!-- URL box -->
+                        <TextBlock x:Name="ShareUrlCaption" Text="ĐƯỜNG DẪN CHIA SẺ" Foreground="#838E98"
+                                   FontSize="9" FontWeight="Bold" Margin="0,0,0,4"/>
+                        <TextBox x:Name="ShareUrlBox" IsReadOnly="True" Height="32"
+                                 Style="{StaticResource AppTextBoxStyle}" FontSize="11"
+                                 FontFamily="Consolas" VerticalContentAlignment="Center"/>
+                        <TextBlock x:Name="HintText"
+                                   Text="Mở camera điện thoại quét mã QR trên để điều khiển phòng."
+                                   Foreground="#97A1AB" FontSize="11" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                    </StackPanel>
                 </StackPanel>
-            </StackPanel>
+            </ScrollViewer>
 
             <!-- Footer -->
             <Border Grid.Row="2" Background="{StaticResource BgDeepBrush}"

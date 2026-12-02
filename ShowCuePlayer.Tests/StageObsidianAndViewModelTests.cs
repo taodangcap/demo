@@ -461,6 +461,43 @@ public sealed class StageObsidianAndViewModelTests
         }
     }
 
+    [TestMethod]
+    public void ShareUrlAndTunnelExtraction_SeparateGuestAndFullLinksCleanly()
+    {
+        var guestUrl = MainViewModel.BuildShareUrl(
+            "https://fast-cat-moon.trycloudflare.com/",
+            "MIXH88",
+            "1234",
+            embedPin: true,
+            isFullPermission: false,
+            operatorKey: "secret-admin-key");
+        Assert.IsTrue(guestUrl.Contains("session=MIXH88", StringComparison.Ordinal));
+        Assert.IsTrue(guestUrl.Contains("guest=1", StringComparison.Ordinal));
+        Assert.IsTrue(guestUrl.Contains("pwd=1234", StringComparison.Ordinal));
+        Assert.IsFalse(guestUrl.Contains("adminKey", StringComparison.Ordinal));
+        Assert.IsFalse(guestUrl.Contains("op=1", StringComparison.Ordinal));
+
+        var fullUrl = MainViewModel.BuildShareUrl(
+            "https://fast-cat-moon.trycloudflare.com/remote",
+            "MIXH88",
+            "1234",
+            embedPin: false,
+            isFullPermission: true,
+            operatorKey: "secret-admin-key");
+        Assert.IsTrue(fullUrl.Contains("session=MIXH88", StringComparison.Ordinal));
+        Assert.IsTrue(fullUrl.Contains("op=1", StringComparison.Ordinal));
+        Assert.IsTrue(fullUrl.Contains("adminKey=secret-admin-key", StringComparison.Ordinal));
+        Assert.IsFalse(fullUrl.Contains("guest=1", StringComparison.Ordinal));
+        Assert.IsFalse(fullUrl.Contains("pwd=", StringComparison.Ordinal));
+
+        Assert.AreEqual(
+            "https://three-leaves-draws-sticky.trycloudflare.com",
+            KaraokeTunnelService.TryExtractQuickTunnelUrl(
+                "2026-12-01T10:00:00Z INF |  https://three-leaves-draws-sticky.trycloudflare.com  |"));
+        Assert.IsNull(KaraokeTunnelService.TryExtractQuickTunnelUrl("ERR failed to connect"));
+        Assert.IsNull(KaraokeTunnelService.TryExtractQuickTunnelUrl(null));
+    }
+
     private static string FindDemoRootDirectory()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

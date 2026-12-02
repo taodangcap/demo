@@ -201,6 +201,11 @@
                                         <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBorderBrush}"/>
                                         <Setter Property="Foreground" Value="#6EE7B7"/>
                                     </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsTunnelRunning}" Value="True">
+                                        <Setter Property="Background" Value="{StaticResource LiveEmeraldSubtleBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{StaticResource LiveEmeraldBorderBrush}"/>
+                                        <Setter Property="Foreground" Value="#6EE7B7"/>
+                                    </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
@@ -214,6 +219,9 @@
                                                 <Setter Property="Fill" Value="{StaticResource AccentHoverBrush}"/>
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsLanServerListening}" Value="True">
+                                                <Setter Property="Fill" Value="{StaticResource LiveEmeraldBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsTunnelRunning}" Value="True">
                                                 <Setter Property="Fill" Value="{StaticResource LiveEmeraldBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
@@ -307,7 +315,7 @@
                                     BorderBrush="{StaticResource AccentPrimaryBrush}"
                                     BorderThickness="1" CornerRadius="7" Padding="8,4" Margin="0,0,6,0"
                                     VerticalAlignment="Center"
-                                    Visibility="{Binding AllowLanRemoteAccess, Converter={StaticResource BoolToVisibilityConverter}}"
+                                    Visibility="{Binding IsRemoteAccessEnabled, Converter={StaticResource BoolToVisibilityConverter}}"
                                     ToolTip="Số thiết bị điện thoại/remote đang kết nối vào phòng này">
                                 <TextBlock Text="{Binding ConnectedRemoteBadgeText}"
                                            Foreground="#93C5FD" FontSize="11" FontWeight="SemiBold"
@@ -316,13 +324,13 @@
                             <Button Content="📱 QR / ĐT" Height="32" Padding="11,0" Margin="0,0,6,0"
                                     Focusable="False"
                                     Click="BtnKaraokeShareQr_Click"
-                                    ToolTip="Bật/tắt điều khiển bằng điện thoại qua Wi-Fi LAN và hiện mã QR">
+                                    ToolTip="Chia sẻ mã QR / link Khách &amp; Full (LAN Wi-Fi hoặc Tunnel Internet)">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource ObsidianActionButtonStyle}">
                                         <Setter Property="Height" Value="32"/>
                                         <Setter Property="FontSize" Value="11"/>
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding AllowLanRemoteAccess}" Value="True">
+                                            <DataTrigger Binding="{Binding IsRemoteAccessEnabled}" Value="True">
                                                 <Setter Property="Background" Value="{StaticResource AccentPrimaryBrush}"/>
                                                 <Setter Property="BorderBrush" Value="{StaticResource AccentHoverBrush}"/>
                                                 <Setter Property="Foreground" Value="White"/>

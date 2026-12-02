@@ -1710,6 +1710,29 @@ public partial class MainWindow : Window
                     ViewModel.EmbeddedServerPort,
                     ViewModel.KaraokeShareUrl,
                     ViewModel.AvailableLanBaseUrls);
+            },
+            shareOptions: new Views.KaraokeShareOptions
+            {
+                OperatorKey = ViewModel.EnsureKaraokeOperatorKey(),
+                IsTunnelRunning = ViewModel.IsTunnelRunning,
+                IsTunnelStarting = ViewModel.IsTunnelStarting,
+                TunnelPublicUrl = ViewModel.KaraokeTunnelPublicUrl,
+                TunnelStatusText = ViewModel.TunnelStatusText,
+                AutoStartTunnel = ViewModel.Settings.Current.AutoStartKaraokeTunnel,
+                OnToggleTunnelAsync = async enableTunnel =>
+                {
+                    if (enableTunnel)
+                        await ViewModel.StartKaraokeTunnelAsync();
+                    else
+                        await ViewModel.StopKaraokeTunnelAsync();
+                    return new Views.TunnelShareSnapshot(
+                        ViewModel.IsTunnelRunning,
+                        ViewModel.IsTunnelStarting,
+                        ViewModel.KaraokeTunnelPublicUrl,
+                        ViewModel.TunnelStatusText);
+                },
+                OnToggleAutoStartTunnelAsync = ViewModel.SetAutoStartKaraokeTunnelAsync,
+                OnRegenerateOperatorKey = ViewModel.RegenerateKaraokeOperatorKey
             })
         {
             Owner = this

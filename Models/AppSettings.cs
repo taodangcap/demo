@@ -116,6 +116,10 @@ public class AppSettings
     public string KaraokeDefaultSessionId { get; set; } = "MIXH88";
     public string KaraokeDefaultPassword { get; set; } = "1234";
     public string KaraokeSessionPassword { get; set; } = "1234";
+    /// <summary>Khóa bí mật dùng cho link Share quyền FULL điều khiển (kể cả qua LAN/Tunnel).</summary>
+    public string KaraokeOperatorKey { get; set; } = string.Empty;
+    /// <summary>Tự bật Tunnel Internet (Cloudflare Quick Tunnel) khi khởi động máy chủ Karaoke nội bộ.</summary>
+    public bool AutoStartKaraokeTunnel { get; set; } = false;
     public bool KaraokeUseDefaultSession { get; set; } = true;
     public string KaraokeRemoteBaseUrl { get; set; } = "https://huy.sale/remote?session=";
     public string KaraokePlayerUrl { get; set; } = "https://huy.sale/player";
